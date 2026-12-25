@@ -4,7 +4,6 @@ using System.Linq;
 using UnityEngine;
 using YARG.Core;
 using YARG.Core.Audio;
-using YARG.Core.Game;
 using YARG.Core.Chart;
 using YARG.Core.Engine;
 using YARG.Core.Engine.Guitar;
@@ -85,18 +84,6 @@ namespace YARG.Gameplay.Player
 
         public override bool ShouldUpdateInputsOnResume => true;
 
-        /// See <see cref="StarMultiplierThresholds"/>
-        private static float[] GuitarStarMultiplierThresholds => new[]
-        {
-            0.06f, 0.12f, 0.2f, 0.47f, 0.78f, 1.15f
-        };
-
-        /// See <see cref="StarMultiplierThresholds"/>
-        protected static float[] BassStarMultiplierThresholds => new[]
-        {
-            0.05f, 0.1f, 0.19f, 0.47f, 0.78f, 1.15f
-        };
-
         public GuitarEngineParameters EngineParams { get; protected set; }
 
         private double TimeFromSpawnToStrikeline => SpawnTimeOffset - (-STRIKE_LINE_POS / NoteSpeed);
@@ -127,9 +114,6 @@ namespace YARG.Gameplay.Player
         [SerializeField]
         private Pool _rangeIndicatorPool;
 
-        protected override float[] StarMultiplierThresholds { get; set; } =
-            GuitarStarMultiplierThresholds;
-
         public float WhammyFactor { get; protected set; }
 
         protected int _sustainCount;
@@ -154,33 +138,13 @@ namespace YARG.Gameplay.Player
             return track.GetDifficulty(Player.Profile.CurrentDifficulty);
         }
 
-        /// <summary>The instrument that counts as "bass" for star multiplier threshold purposes.</summary>
-        protected virtual Instrument GetBassInstrument() => Instrument.FiveFretBass;
-
-        /// <summary>The engine preset to use for this guitar variant.</summary>
-        protected virtual EnginePreset.FiveFretGuitarPreset GetEnginePreset() => Player.EnginePreset.FiveFretGuitar;
-
         /// <summary>Creates the concrete guitar engine instance.</summary>
         protected virtual GuitarEngine BuildEngine(GuitarEngineParameters parameters)
             => new YargFiveFretGuitarEngine(NoteTrack, SyncTrack, parameters, Player.Profile.IsBot);
 
         protected override GuitarEngine CreateEngine()
         {
-            // If on bass, replace the star multiplier threshold
-            bool isBass = Player.Profile.CurrentInstrument == GetBassInstrument();
-            if (isBass)
-            {
-                StarMultiplierThresholds = BassStarMultiplierThresholds;
-            }
-
-            if (!Player.IsReplay)
-            {
-                EngineParams = GetEnginePreset().Create(StarMultiplierThresholds, SoloBonusStarMultiplierThresholds, isBass);
-            }
-            else
-            {
-                EngineParams = (GuitarEngineParameters)Player.EngineParameterOverride;
-            }
+            EngineParams = (GuitarEngineParameters) GetEngineParameters();
 
             FretToMostRecentTime = CreateFretToMostRecentTime();
 

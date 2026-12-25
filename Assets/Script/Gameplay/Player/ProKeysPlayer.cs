@@ -59,11 +59,6 @@ namespace YARG.Gameplay.Player
         private const int SHIFT_INDICATOR_MEASURES_BEFORE = 4;
         private const int MAX_TOTAL_BRE_LANES = 4;
 
-        protected override float[] StarMultiplierThresholds { get; set; } =
-        {
-            0.06f, 0.12f, 0.2f, 0.47f, 0.78f, 1.15f
-        };
-
         public KeysEngineParameters EngineParams { get; private set; }
 
         public override bool ShouldUpdateInputsOnResume => true;
@@ -123,16 +118,7 @@ namespace YARG.Gameplay.Player
 
         protected override ProKeysEngine CreateEngine()
         {
-            if (!Player.IsReplay)
-            {
-                // Create the engine params from the engine preset
-                EngineParams = Player.EnginePreset.ProKeys.Create(StarMultiplierThresholds, SoloBonusStarMultiplierThresholds, false);
-            }
-            else
-            {
-                // Otherwise, get from the replay
-                EngineParams = (KeysEngineParameters) Player.EngineParameterOverride;
-            }
+            EngineParams = (KeysEngineParameters) GetEngineParameters();
 
             if (EngineContainer != null)
             {

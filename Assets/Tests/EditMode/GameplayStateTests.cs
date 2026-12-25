@@ -3,7 +3,12 @@ using System.Collections.Generic;
 using System.Runtime.Serialization;
 using NUnit.Framework;
 using UnityEngine;
+using YARG.Core;
 using YARG.Core.Chart;
+using YARG.Core.Engine;
+using YARG.Core.Engine.Guitar;
+using YARG.Core.Engine.Vocals;
+using YARG.Core.Game;
 using YARG.Core.Input;
 using static YARG.Tests.EditMode.ProductionObjects;
 
@@ -36,6 +41,65 @@ namespace YARG.Tests.EditMode
 
             UnityEngine.Object.DestroyImmediate(_host);
             _settings.Dispose();
+        }
+
+        [TestCase(GameMode.FiveFretGuitar, Instrument.FiveFretBass, "YARG.Gameplay.Player.FiveFretGuitarPlayer")]
+        [TestCase(GameMode.SixFretGuitar, Instrument.FiveFretBass, "YARG.Gameplay.Player.SixFretGuitarPlayer")]
+        [TestCase(GameMode.SixFretGuitar, Instrument.SixFretBass, "YARG.Gameplay.Player.SixFretGuitarPlayer")]
+        [TestCase(GameMode.ProKeys, Instrument.FiveFretBass, "YARG.Assets.Script.Gameplay.Player.FiveLaneKeysPlayer")]
+        public void BassChartsKeepTheirMultiplierAcrossControllers(GameMode mode, Instrument instrument, string playerType)
+        {
+            var profile = new YargProfile { GameMode = mode, CurrentInstrument = instrument };
+            var player = GameplayPlayer(playerType, profile, EnginePreset.Default);
+            var parameters = (BaseEngineParameters) Call(player, "GetEngineParameters");
+
+            Assert.That(parameters.MaxMultiplier, Is.EqualTo(6));
+            Assert.That(parameters.StarMultiplierThresholds[0], Is.EqualTo(0.05f));
+        }
+
+        [Test]
+        public void LivePlayUsesTheSelectedPresetAndReplayKeepsItsRecordedSettings()
+        {
+            var profile = new YargProfile { GameMode = GameMode.FiveFretGuitar, CurrentInstrument = Instrument.FiveFretGuitar };
+            var preset = new EnginePreset("Custom");
+            preset.FiveFretGuitar.HopoLeniency = 0.123;
+            var player = GameplayPlayer("YARG.Gameplay.Player.FiveFretGuitarPlayer", profile, preset);
+            var live = (GuitarEngineParameters) Call(player, "GetEngineParameters");
+            Assert.That(live.HopoLeniency, Is.EqualTo(0.123));
+
+            var recorded = EnginePreset.Default.CreateParameters(profile);
+            recorded.SongSpeed = 0.75;
+            var person = GetMember(player, "Player");
+            SetMember(person, "IsReplay", true);
+            SetMember(person, "EngineParameterOverride", recorded);
+            Assert.That(Call(player, "GetEngineParameters"), Is.SameAs(recorded));
+            Assert.That(recorded.SongSpeed, Is.EqualTo(0.75));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void LiveVocalsUseTheSelectedActivationSetting(bool enabled)
+        {
+            SetSetting(_settings.Current, "VoiceActivatedVocalStarPower", enabled);
+            var profile = new YargProfile { CurrentDifficulty = Difficulty.Hard };
+            VocalProfileMigration.SelectVocals(profile);
+            var player = GameplayPlayer("YARG.Gameplay.Player.VocalsPlayer", profile, EnginePreset.Default);
+            var session = new VocalSessionDefinition(VocalChartSelection.Harmonies, VocalChartSelection.Harmonies, 2);
+            SetMember(GetMember(player, "Player"), "VocalSession", session);
+
+            var parameters = (VocalsEngineParameters) Call(player, "GetEngineParameters");
+            Assert.That(parameters.SingToActivateStarPower, Is.EqualTo(enabled));
+            Assert.That(parameters.PartyVocalsMicCount, Is.EqualTo(2));
+        }
+
+        private Component GameplayPlayer(string playerType, YargProfile profile, EnginePreset preset)
+        {
+            var person = FormatterServices.GetUninitializedObject(Find("YARG.Player.YargPlayer"));
+            SetMember(person, "Profile", profile);
+            SetMember(person, "EnginePreset", preset);
+            var player = NewComponent(playerType);
+            SetMember(player, "Player", person);
+            return player;
         }
 
         [Test]

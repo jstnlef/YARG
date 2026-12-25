@@ -172,11 +172,6 @@ namespace YARG.Gameplay.Player
 
         public override bool ShouldUpdateInputsOnResume => false;
 
-        protected override float[] StarMultiplierThresholds { get; set; } =
-        {
-            0.06f, 0.12f, 0.2f, 0.45f, 0.75f, 1.09f
-        };
-
         private int[] _drumSoundEffectRoundRobin = new int[8];
         private float _drumSoundEffectAccentThreshold;
 
@@ -242,24 +237,7 @@ namespace YARG.Gameplay.Player
 
         protected override DrumsEngine CreateEngine()
         {
-            var mode = Player.Profile.CurrentInstrument switch
-            {
-                Instrument.ProDrums      => DrumsEngineParameters.DrumMode.ProFourLane,
-                Instrument.FourLaneDrums => DrumsEngineParameters.DrumMode.NonProFourLane,
-                Instrument.FiveLaneDrums => DrumsEngineParameters.DrumMode.FiveLane,
-                _                        => throw new Exception("Unreachable.")
-            };
-
-            if (!Player.IsReplay)
-            {
-                // Create the engine params from the engine preset
-                EngineParams = Player.EnginePreset.Drums.Create(StarMultiplierThresholds, SoloBonusStarMultiplierThresholds, mode);
-            }
-            else
-            {
-                // Otherwise, get from the replay
-                EngineParams = (DrumsEngineParameters) Player.EngineParameterOverride;
-            }
+            EngineParams = (DrumsEngineParameters) GetEngineParameters();
 
             if (EngineContainer != null)
             {

@@ -77,18 +77,6 @@ namespace YARG.Assets.Script.Gameplay.Player
 
         public override bool ShouldUpdateInputsOnResume => true;
 
-        /// See <see cref="StarMultiplierThresholds"/>
-        private static float[] GuitarStarMultiplierThresholds => new[]
-        {
-            0.06f, 0.12f, 0.2f, 0.47f, 0.78f, 1.15f
-        };
-
-        /// See <see cref="StarMultiplierThresholds"/>
-        private static float[] BassStarMultiplierThresholds => new[]
-        {
-            0.05f, 0.1f, 0.19f, 0.47f, 0.78f, 1.15f
-        };
-
         public KeysEngineParameters EngineParams { get; private set; }
 
         private FiveFretRangeShift[] _allRangeShiftEvents;
@@ -108,9 +96,6 @@ namespace YARG.Assets.Script.Gameplay.Player
         private Pool _shiftIndicatorPool;
         [SerializeField]
         private Pool _rangeIndicatorPool;
-
-        protected override float[] StarMultiplierThresholds { get; set; } =
-            GuitarStarMultiplierThresholds;
 
         public float WhammyFactor { get; private set; }
 
@@ -138,24 +123,7 @@ namespace YARG.Assets.Script.Gameplay.Player
 
         protected override FiveLaneKeysEngine CreateEngine()
         {
-            // If on bass, replace the star multiplier threshold
-            bool isBass = Player.Profile.CurrentInstrument == Instrument.FiveFretBass;
-            if (isBass)
-            {
-                StarMultiplierThresholds = BassStarMultiplierThresholds;
-            }
-
-            if (!Player.IsReplay)
-            {
-                // Create the engine params from the engine preset
-                EngineParams = Player.EnginePreset.ProKeys.Create(StarMultiplierThresholds, SoloBonusStarMultiplierThresholds, isBass);
-                //EngineParams = EnginePreset.Precision.FiveFretGuitar.Create(StarMultiplierThresholds, isBass);
-            }
-            else
-            {
-                // Otherwise, get from the replay
-                EngineParams = (KeysEngineParameters) Player.EngineParameterOverride;
-            }
+            EngineParams = (KeysEngineParameters) GetEngineParameters();
 
             if (EngineContainer != null)
             {

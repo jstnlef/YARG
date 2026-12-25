@@ -77,11 +77,6 @@ namespace YARG.Gameplay.Player
 
         public override bool ShouldUpdateInputsOnResume => false;
 
-        protected override float[] StarMultiplierThresholds { get; set; } =
-        {
-            0.05f, 0.11f, 0.19f, 0.46f, 0.77f, 1.06f
-        };
-
         private InstrumentDifficulty<VocalNote> NoteTrack { get; set; }
 
         public override int NotesPassed =>
@@ -226,12 +221,7 @@ namespace YARG.Gameplay.Player
             DetachPartyPhraseHandler();
             DetachNeedleSources();
             var session = Player.VocalSession;
-            var parameters = Player.IsReplay
-                ? (VocalsEngineParameters) Player.EngineParameterOverride
-                : Player.EnginePreset.Vocals.Create(StarMultiplierThresholds, SoloBonusStarMultiplierThresholds,
-                    Player.Profile.CurrentDifficulty, MicDevice.UPDATES_PER_SECOND,
-                    SettingsManager.Settings.VoiceActivatedVocalStarPower.Value,
-                    partyVocalsMicCount: session.MicCount, partyVocalsChartSource: session.SourceInstrument);
+            var parameters = (VocalsEngineParameters) GetEngineParameters();
 
             var construction = _allVocalParts == null
                 ? VocalEngineFactory.Create(_chart, Player.Profile, session, parameters, VocalEngineConsumer.Gameplay)
