@@ -26,7 +26,7 @@ namespace YARG.Menu.MusicLibrary
         private static readonly string[] POPUP_ITEM_ORDER =
         {
             "RandomSong", "BackToTop", "ScanSongs", "SortBy", "GoToSection", "StartTheSet", "Filters", "PlayShow",
-            "AddToFavorites", "AddToSetlist", "AddToPlaylist", "AddPlaylistToSetlist",
+            "Leaderboards", "AddToFavorites", "AddToSetlist", "AddToPlaylist", "AddPlaylistToSetlist",
             "SaveSetlistToPlaylist", "RemoveFromFavorites", "RemoveFromSetlist", "RemoveFromPlaylist",
             "CreateNewPlaylist", "RenamePlaylist", "DeleteSetlist", "DeletePlaylist", "CollapseAll", "ExpandAll",
             "ViewSongFolder", "CopySongChecksum"
@@ -214,6 +214,16 @@ namespace YARG.Menu.MusicLibrary
 
             var viewType = _musicLibrary.CurrentSelection;
             bool createdPlaylistSelectHoldActions = false;
+
+            if (viewType is SongViewType selected && !GlobalVariables.OfflineMode &&
+                SettingsManager.Settings.Leaderboards.EnabledProviders.Count > 0)
+            {
+                CreateItem("Leaderboards", () =>
+                {
+                    Close();
+                    LeaderboardBrowser.Open(selected.SongEntry).Forget();
+                });
+            }
 
             // Add/remove to favorites
             var favoriteInfo = viewType?.GetFavoriteInfo() ?? default;

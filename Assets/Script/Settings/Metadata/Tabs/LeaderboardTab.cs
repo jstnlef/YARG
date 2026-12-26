@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Net.Http;
 using Cysharp.Threading.Tasks;
 using TMPro;
 using UnityEngine;
@@ -114,17 +112,9 @@ namespace YARG.Settings.Metadata
             {
                 return;
             }
-            catch (Exception e) when (e is NotSupportedException or InvalidDataException or IOException or
-                TimeoutException or ProviderException or HttpRequestException)
+            catch (Exception e) when (Localize.LeaderboardError(e) is string message)
             {
-                result = e switch
-                {
-                    NotSupportedException => Localize.Key(KEYS, "Incompatible"),
-                    InvalidDataException => Localize.Key(KEYS, "InvalidResponse"),
-                    TimeoutException => Localize.Key(KEYS, "Timeout"),
-                    ProviderException error => Localize.KeyFormat((KEYS, "Rejected"), (int) error.Status),
-                    _ => Localize.Key(KEYS, "Unreachable")
-                };
+                result = message;
             }
             if (dialog && dialog.IsOpen)
             {

@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.Events;
+using UnityEngine.UI;
 using YARG.Helpers.Extensions;
 using YARG.Menu.Navigation;
 using YARG.Menu.Persistent;
@@ -13,6 +14,18 @@ namespace YARG.Menu.Dialogs
         private Transform _listContainer;
         [SerializeField]
         private ColoredButton _listButtonPrefab;
+
+        private UnityAction _backAction;
+
+        protected override void Cancel()
+        {
+            if (_backAction != null)
+            {
+                _backAction();
+                return;
+            }
+            base.Cancel();
+        }
 
         public ColoredButton AddListButton(string text, UnityAction handler = null, bool closeOnClick = true)
         {
@@ -77,6 +90,20 @@ namespace YARG.Menu.Dialogs
             base.ClearDialog();
 
             ClearList();
+            _backAction = null;
+        }
+
+        public void ResetPage(string title, UnityAction back = null)
+        {
+            ClearDialog();
+            Title.text = title;
+            _backAction = back;
+            var scroll = _listContainer.GetComponentInParent<ScrollRect>(true);
+            if (scroll != null)
+            {
+                scroll.StopMovement();
+                scroll.verticalNormalizedPosition = 1;
+            }
         }
     }
 }

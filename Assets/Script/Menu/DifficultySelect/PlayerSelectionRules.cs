@@ -461,7 +461,7 @@ namespace YARG.Menu.DifficultySelect
             return (Difficulty) candidateDifficulty;
         }
 
-        private static bool HasPlayableDifficulty(SongEntry entry, in Instrument instrument, in Difficulty difficulty)
+        internal static bool HasPlayableDifficulty(SongEntry entry, in Instrument instrument, in Difficulty difficulty)
         {
             // For vocals, insert special difficulties
             if (IsVocalsInstrument(instrument))
