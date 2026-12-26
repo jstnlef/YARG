@@ -17,6 +17,7 @@ using YARG.Integration.RB3E;
 using YARG.Integration.Sacn;
 using YARG.Integration.StageKit;
 using YARG.Input.Bindings;
+using YARG.Leaderboards;
 using YARG.Menu.Filters;
 using YARG.Menu.History;
 using YARG.Menu.MusicLibrary;
@@ -263,6 +264,7 @@ namespace YARG.Settings
             #region Hidden Settings
 
             public List<string> SongFolders = new();
+            public LeaderboardSettings Leaderboards { get; } = new();
 
             public bool ShowFlashingLightsDialog = true;
             public bool ShowAntiPiracyDialog = true;

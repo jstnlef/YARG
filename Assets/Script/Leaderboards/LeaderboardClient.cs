@@ -23,15 +23,10 @@ namespace YARG.Leaderboards
 
         private LeaderboardClient(Uri address, HttpMessageHandler handler, TimeSpan timeout)
         {
-            if (address == null || !address.IsAbsoluteUri || address.Host.Length == 0 ||
-                (address.Scheme != "https" && !(address.Scheme == "http" && address.IsLoopback)) ||
-                address.UserInfo.Length != 0 || address.Query.Length != 0 || address.Fragment.Length != 0)
-            {
-                throw new ArgumentException("Expected an HTTPS provider base URL or a loopback development URL.", nameof(address));
-            }
+            var baseAddress = LeaderboardSettings.NormalizeAddress(address);
             _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
             {
-                BaseAddress = new Uri(address.AbsoluteUri.TrimEnd('/') + "/"),
+                BaseAddress = baseAddress,
                 Timeout = timeout
             };
         }
