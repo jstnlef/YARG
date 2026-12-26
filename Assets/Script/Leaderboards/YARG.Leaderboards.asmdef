@@ -1,0 +1,8 @@
+{
+    "name": "YARG.Leaderboards",
+    "rootNamespace": "YARG.Leaderboards",
+    "references": [
+        "YARG.Core.Package"
+    ],
+    "noEngineReferences": true
+}

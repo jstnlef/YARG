@@ -1,0 +1,329 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using NUnit.Framework;
+using YARG.Core;
+using YARG.Core.Chart;
+using YARG.Core.Song;
+using YARG.Leaderboards;
+
+namespace YARG.Tests.EditMode
+{
+    public class LeaderboardClientTests
+    {
+        private const string HASH = "8fb221dbbe1f3206663e695520ed1b988e0e2a89";
+        private static readonly HashWrapper Song = HashWrapper.FromString(HASH);
+        private static readonly Uri Address = new("https://example.org/yarg/api");
+        private static readonly SoloBoard Guitar = new(GameMode.FiveFretGuitar, Instrument.FiveFretGuitar, Difficulty.Expert);
+        private const string INFO = @"{
+            'displayName':'Example', 'providerType':'community', 'apiVersion':'v1',
+            'replayVersion':99, 'engineVersion':0, 'extra':true,
+            'capabilities':{ 'supportsBand':true, 'supportsLeaderboardRead':true,
+                'supportsAccounts':false, 'supportsReplayUpload':false, 'supportsAccountRegistration':false }
+        }";
+        private const string PLAYER = @"{'gameMode':'FiveFretGuitar','instrument':'FiveFretGuitar',
+            'difficulty':'Expert','account':{'accountId':'p1','displayName':'Alice'}}";
+        private const string GUEST = @"{'gameMode':'FiveFretGuitar','instrument':'FiveFretGuitar',
+            'difficulty':'Expert','account':null}";
+        private const string SOLO = "{'entryId':'1','songHash':'" + HASH + "','rank':1,'score':120,'slots':[" + PLAYER + "]}";
+
+        private sealed class Handler : HttpMessageHandler
+        {
+            public readonly List<Uri> Requests = new();
+            public readonly Queue<HttpResponseMessage> Responses = new();
+
+            public void Success(string data)
+            {
+                Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(("{'success':true,'data':" + data + "}").Replace('\'', '"'))
+                });
+            }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                Assert.AreEqual(HttpMethod.Get, request.Method);
+                Assert.IsNull(request.Headers.Authorization);
+                Requests.Add(request.RequestUri);
+                if (Responses.Count == 0)
+                {
+                    await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
+                }
+                return Responses.Dequeue();
+            }
+        }
+
+        private static Task<LeaderboardClient> Connect(Handler handler, string info = INFO)
+        {
+            handler.Success(info);
+            return LeaderboardClient.ConnectAsync(Address, handler, TimeSpan.FromSeconds(1));
+        }
+
+        [TestCase("http://example.org/")]
+        [TestCase("https://user:pass@example.org/")]
+        [TestCase("https://example.org/api?q=1")]
+        [TestCase("https://example.org/api#other")]
+        [TestCase("file:///tmp/provider")]
+        public void RejectsInvalidDestinations(string address)
+        {
+            Assert.ThrowsAsync<ArgumentException>(() => LeaderboardClient.ConnectAsync(new Uri(address)));
+        }
+
+        [Test]
+        public async Task DiscoveryPreservesPrefixAndAllowsDifferentReplayAndEngineVersions()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            Assert.AreEqual("https://example.org/yarg/api/provider/info", handler.Requests[0].AbsoluteUri);
+            Assert.AreEqual("Example", client.Provider.DisplayName);
+            Assert.AreEqual(99, client.Provider.ReplayVersion);
+            Assert.IsEmpty(client.Provider.EnginePresets);
+            Assert.IsTrue(client.Provider.SupportsLeaderboardRead);
+        }
+
+        [TestCase("'supportsBand':true,", "")]
+        [TestCase("'supportsBand':true", "'supportsBand':'true'")]
+        [TestCase("'supportsAccounts':false", "'supportsAccounts':false,'supportsAccounts':true")]
+        [TestCase("'supportsReplayUpload':false", "'supportsReplayUpload':true")]
+        [TestCase("'supportsAccountRegistration':false", "'supportsAccountRegistration':true")]
+        [TestCase("'extra':true", "'enginePresets':['Default','Default']")]
+        [TestCase("'engineVersion':0", "'engineVersion':-1")]
+        [TestCase("'supportsBand':true", "'supportsBand':null")]
+        [TestCase("'engineVersion':0", "'engineVersion':1.5")]
+        [TestCase("'engineVersion':0", "'engineVersion':2147483648")]
+        [TestCase("'displayName':'Example'", "'displayName':1")]
+        [TestCase("'extra':true", "'enginePresets':[null]")]
+        [TestCase("'extra':true", "'enginePresets':[]")]
+        [TestCase("'extra':true", "'enginePresets':null")]
+        public void RejectsInvalidDiscovery(string original, string replacement)
+        {
+            Assert.ThrowsAsync<InvalidDataException>(() => Connect(new Handler(), INFO.Replace(original, replacement)));
+        }
+
+        [Test]
+        public void RejectsIncompatibleApiVersion()
+        {
+            Assert.ThrowsAsync<NotSupportedException>(() => Connect(new Handler(), INFO.Replace("v1", "v2")));
+        }
+
+        [Test]
+        public async Task EligibilityIsIndependentOfBoardReadsAndUploads()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, INFO.Replace("'supportsLeaderboardRead':true", "'supportsLeaderboardRead':false"));
+            handler.Success("{'songEligible':true,'submissionAllowed':false,'sourceFamily':'yarg','reasonCode':'paused'}");
+            var status = await client.GetSongStatusAsync(Song);
+            Assert.AreEqual($"/yarg/api/songs/{HASH}/status", handler.Requests[1].AbsolutePath);
+            Assert.IsTrue(status.SongEligible);
+            Assert.IsFalse(status.SubmissionAllowed);
+            Assert.AreEqual("paused", status.ReasonCode);
+            Assert.ThrowsAsync<NotSupportedException>(() => client.GetSoloAsync(Song, Guitar));
+            Assert.AreEqual(2, handler.Requests.Count);
+        }
+
+        [Test]
+        public async Task UnknownSongIsAStatusAndDisabledBandsAreNotRequested()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, INFO.Replace("'supportsBand':true", "'supportsBand':false"));
+            handler.Success("{'songEligible':false,'submissionAllowed':false,'sourceFamily':null,'reasonCode':'unknown'}");
+            Assert.IsFalse((await client.GetSongStatusAsync(Song)).SongEligible);
+            Assert.ThrowsAsync<NotSupportedException>(() => client.GetBandAsync(Song));
+            Assert.AreEqual(2, handler.Requests.Count);
+        }
+
+        [Test]
+        public async Task VocalBoardPreservesFiltersAndEscapesCursorAndPreset()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, INFO.Replace("'extra':true", "'enginePresets':['Default','A&B +']"));
+            var board = new SoloBoard(GameMode.Vocals, Instrument.Harmony, Difficulty.Expert, VocalChartSelection.Harm2);
+            handler.Success("{'entries':[],'nextCursor':'x/y+=&'}");
+            handler.Success("{'entries':[],'nextCursor':null}");
+            var page = await client.GetSoloAsync(Song, board, "A&B +", 10);
+            var last = await client.GetSoloAsync(Song, board, "A&B +", 10, page.NextCursor);
+            string path = $"/yarg/api/leaderboards/song/{HASH}/solo?gameMode=Vocals&instrument=Harmony" +
+                "&difficulty=Expert&vocalSelection=Harm2&enginePreset=A%26B%20%2B&limit=10";
+            Assert.AreEqual(path, handler.Requests[1].PathAndQuery);
+            Assert.AreEqual(path + "&cursor=x%2Fy%2B%3D%26", handler.Requests[2].PathAndQuery);
+            Assert.IsEmpty(last.Entries);
+            Assert.IsNull(last.NextCursor);
+        }
+
+        [Test]
+        public async Task DefaultPresetAndOptionalReplayLinks()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, INFO.Replace("'extra':true", "'enginePresets':['Default']"));
+            string row = SOLO.Replace("'rank':1", "'rank':1,'enginePreset':'Default','replayUrl':'file/1.replay'");
+            string other = row.Replace("file/1.replay", "../secret").Replace("'entryId':'1'", "'entryId':'2'");
+            handler.Success($"{{'entries':[{row},{other}],'nextCursor':null}}");
+            var page = await client.GetSoloAsync(Song, Guitar);
+            Assert.AreEqual("Default", page.Entries[0].EnginePreset);
+            Assert.AreEqual("file/1.replay", page.Entries[0].ReplayUrl);
+            Assert.IsNull(page.Entries[1].ReplayUrl);
+            Assert.IsNull(page.Entries[0].ExpertPercentage);
+            Assert.ThrowsAsync<ArgumentException>(() => client.GetSoloAsync(Song, Guitar, "default"));
+        }
+
+        [Test]
+        public async Task BandPreservesTiesGapsGuestsAndBothScoreFormats()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            string row = SOLO.Replace(PLAYER, GUEST + "," + PLAYER);
+            string next = row.Replace("'entryId':'1'", "'entryId':'2'").Replace("'score':120", "'score':3000000000");
+            string third = row.Replace("'entryId':'1'", "'entryId':'3'").Replace("'rank':1", "'rank':3");
+            row = row.Replace("'rank':1", "'rank':1,'expertReferenceScore':100");
+            handler.Success($"{{'entries':[{row},{next},{third}],'nextCursor':null}}");
+            var entries = (await client.GetBandAsync(Song)).Entries;
+            Assert.AreEqual($"/yarg/api/leaderboards/song/{HASH}/band?limit=25", handler.Requests[1].PathAndQuery);
+            Assert.AreEqual(120d, entries[0].ExpertPercentage);
+            Assert.IsTrue(entries[0].Slots[0].IsGuest);
+            Assert.AreEqual("Alice", entries[0].Slots[1].DisplayName);
+            Assert.AreEqual(1, entries[1].Rank);
+            Assert.AreEqual(3000000000L, entries[1].Score);
+            Assert.IsNull(entries[1].ExpertPercentage);
+            Assert.AreEqual(3, entries[2].Rank);
+        }
+
+        [TestCase("'rank':1", "'rank':0")]
+        [TestCase("'score':120", "'score':'120'")]
+        [TestCase("Expert", "Hard")]
+        [TestCase("Expert", "4")]
+        [TestCase(HASH, "0123456789abcdef0123456789abcdef01234567")]
+        [TestCase(PLAYER, GUEST)]
+        [TestCase(PLAYER, PLAYER + "," + GUEST)]
+        [TestCase("Expert", "expert")]
+        [TestCase("'rank':1", "'rank':null")]
+        [TestCase("'score':120", "'score':1.5")]
+        [TestCase("'entryId':'1'", "'entryId':1")]
+        [TestCase("'rank':1", "'rank':1,'expertReferenceScore':null")]
+        [TestCase("'difficulty':'Expert'", "'difficulty':'Expert','vocalSelection':null")]
+        [TestCase(PLAYER, "null")]
+        [TestCase(PLAYER, "{'gameMode':'FiveFretGuitar','instrument':'FiveFretGuitar','difficulty':'Expert'}")]
+        public async Task RejectsMalformedAndMismatchedStandings(string original, string replacement)
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            handler.Success("{'entries':[" + SOLO.Replace(original, replacement) + "],'nextCursor':null}");
+            Assert.ThrowsAsync<InvalidDataException>(() => client.GetSoloAsync(Song, Guitar));
+        }
+
+        [TestCase("{'songEligible':true,'submissionAllowed':true,'reasonCode':null}")]
+        [TestCase("{'songEligible':true,'submissionAllowed':false,'sourceFamily':null,'reasonCode':null}")]
+        [TestCase("{'songEligible':false,'submissionAllowed':true,'sourceFamily':null,'reasonCode':null}")]
+        public async Task RejectsIncompleteOrInconsistentStatus(string status)
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            handler.Success(status);
+            Assert.ThrowsAsync<InvalidDataException>(() => client.GetSongStatusAsync(Song));
+        }
+
+        [Test]
+        public async Task AcceptsOptionalReleaseMetadataAndNullReason()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            var id = Guid.NewGuid();
+            handler.Success($@"{{'songEligible':true,'submissionAllowed':true,'reasonCode':null,'sourceFamily':null,
+                'releaseId':'{id}','profileId':null,'releaseTag':'2026-01-01T00:00:00Z'}}");
+            var status = await client.GetSongStatusAsync(Song);
+            Assert.AreEqual(id, status.ReleaseId);
+            Assert.AreEqual("2026-01-01T00:00:00Z", status.ReleaseTag);
+        }
+
+        [Test]
+        public async Task AcceptsVocalPartAndIgnoresInvalidReplayLink()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            var board = new SoloBoard(GameMode.Vocals, Instrument.Harmony, Difficulty.Expert, VocalChartSelection.Harm2);
+            string row = SOLO.Replace("'gameMode':'FiveFretGuitar'", "'gameMode':'Vocals','vocalSelection':'Harm2'")
+                .Replace("'instrument':'FiveFretGuitar'", "'instrument':'Harmony'").Replace("'rank':1", "'rank':1,'replayUrl':{}");
+            handler.Success($"{{'entries':[{row}],'nextCursor':null}}");
+            var entry = (await client.GetSoloAsync(Song, board)).Entries[0];
+            Assert.AreEqual(board, entry.Slots[0].Part);
+            Assert.IsNull(entry.ReplayUrl);
+        }
+
+        [Test]
+        public async Task ProviderErrorRetainsRecoveryInformation()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.Conflict)
+            {
+                Content = new StringContent(@"{""status"":409,""code"":""cursor_expired"",""retryable"":false}")
+            });
+            var error = Assert.ThrowsAsync<ProviderException>(() => client.GetBandAsync(Song, cursor: "expired"));
+            Assert.AreEqual(HttpStatusCode.Conflict, error.Status);
+            Assert.AreEqual("cursor_expired", error.Code);
+            Assert.IsFalse(error.Retryable);
+        }
+
+        [Test]
+        public async Task RejectsInvalidFiltersBeforeSending()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            Assert.Throws<ArgumentException>(() => new SoloBoard(GameMode.Vocals, Instrument.Vocals, Difficulty.Easy));
+            Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.GetBandAsync(Song, 101));
+            Assert.ThrowsAsync<ArgumentException>(() => client.GetBandAsync(Song, cursor: ""));
+            Assert.AreEqual(1, handler.Requests.Count);
+        }
+
+        [Test]
+        public async Task RedirectCannotReplaceTheProvider()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            var redirect = new HttpResponseMessage(HttpStatusCode.Redirect);
+            redirect.Headers.Location = new Uri("https://other.example.org/");
+            handler.Responses.Enqueue(redirect);
+            Assert.ThrowsAsync<InvalidDataException>(() => client.GetSongStatusAsync(Song));
+            Assert.AreEqual(2, handler.Requests.Count);
+        }
+
+        private sealed class UnseekableStream : MemoryStream
+        {
+            public override bool CanSeek => false;
+
+            public UnseekableStream(byte[] bytes) : base(bytes)
+            {
+            }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task LimitsResponseSize(bool knownLength)
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            // Valid JSON padded beyond the limit, so a parser error cannot mask unbounded buffering.
+            var bytes = System.Text.Encoding.UTF8.GetBytes(@"{""success"":true,""data"":{""entries"":[],""nextCursor"":null}}"
+                .PadRight(2 * 1024 * 1024 + 1));
+            handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = knownLength ? new ByteArrayContent(bytes) : new StreamContent(new UnseekableStream(bytes))
+            });
+            Assert.ThrowsAsync<InvalidDataException>(() => client.GetBandAsync(Song));
+        }
+
+        [Test]
+        public void DistinguishesTimeoutFromCallerCancellation()
+        {
+            Assert.ThrowsAsync<TimeoutException>(() =>
+                LeaderboardClient.ConnectAsync(Address, new Handler(), TimeSpan.FromMilliseconds(50)));
+            using var source = new CancellationTokenSource();
+            var request = LeaderboardClient.ConnectAsync(Address, new Handler(), TimeSpan.FromSeconds(1), source.Token);
+            source.Cancel();
+            Assert.CatchAsync<OperationCanceledException>(() => request);
+        }
+    }
+}
