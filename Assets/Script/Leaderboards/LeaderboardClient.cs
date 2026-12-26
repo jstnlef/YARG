@@ -27,10 +27,15 @@ namespace YARG.Leaderboards
 
         private LeaderboardClient(Uri address, HttpMessageHandler handler, TimeSpan timeout)
         {
-            var baseAddress = LeaderboardSettings.NormalizeAddress(address);
-            _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+            _http = CreateClient(address, handler, timeout);
+        }
+
+        internal static HttpClient CreateClient(Uri baseAddress, HttpMessageHandler handler, TimeSpan timeout)
+        {
+            var address = LeaderboardSettings.NormalizeAddress(baseAddress);
+            return new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
             {
-                BaseAddress = baseAddress,
+                BaseAddress = address,
                 Timeout = timeout
             };
         }
@@ -215,9 +220,10 @@ namespace YARG.Leaderboards
                 {
                     throw new InvalidDataException("Expected a provider response without redirects.");
                 }
-                string body = await ReadBodyAsync(response.Content, deadline.Token).ConfigureAwait(false);
-                deadline.Token.ThrowIfCancellationRequested();
-                return ProviderResponse<T>.Parse(response.StatusCode, body);
+                using var body = new MemoryStream();
+                await CopyBodyAsync(response.Content, body, MAX_RESPONSE_BYTES, deadline.Token).ConfigureAwait(false);
+                string json = Encoding.UTF8.GetString(body.GetBuffer(), 0, (int) body.Length);
+                return ProviderResponse<T>.Parse(response.StatusCode, json);
             }
             catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
             {
@@ -226,26 +232,25 @@ namespace YARG.Leaderboards
         }
 
         // Unity's Mono runtime does not consistently enforce HttpClient.MaxResponseContentBufferSize.
-        private static async Task<string> ReadBodyAsync(HttpContent content, CancellationToken token)
+        internal static async Task CopyBodyAsync(HttpContent content, Stream body, int limit, CancellationToken token)
         {
-            if (content.Headers.ContentLength > MAX_RESPONSE_BYTES)
+            if (content.Headers.ContentLength > limit)
             {
                 throw new InvalidDataException("Provider response exceeds the size limit.");
             }
 
             using var stream = await content.ReadAsStreamAsync().ConfigureAwait(false);
-            using var body = new MemoryStream();
             var buffer = new byte[8192];
             int read;
             while ((read = await stream.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false)) > 0)
             {
-                if (body.Length + read > MAX_RESPONSE_BYTES)
+                if (body.Length + read > limit)
                 {
                     throw new InvalidDataException("Provider response exceeds the size limit.");
                 }
                 body.Write(buffer, 0, read);
             }
-            return Encoding.UTF8.GetString(body.GetBuffer(), 0, (int) body.Length);
+            token.ThrowIfCancellationRequested();
         }
     }
 }

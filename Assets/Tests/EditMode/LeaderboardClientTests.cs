@@ -8,6 +8,10 @@ using System.Threading.Tasks;
 using NUnit.Framework;
 using YARG.Core;
 using YARG.Core.Chart;
+using YARG.Core.Engine.Guitar;
+using YARG.Core.Game;
+using YARG.Core.Input;
+using YARG.Core.Replays;
 using YARG.Core.Song;
 using YARG.Leaderboards;
 
@@ -424,6 +428,130 @@ namespace YARG.Tests.EditMode
             var entry = (await client.GetSoloAsync(Song, board)).Entries[0];
             Assert.AreEqual(board, entry.Slots[0].Part);
             Assert.IsNull(entry.ReplayUrl);
+        }
+
+        private static Standing ReplayStanding(string path = "file/replay/1.replay")
+        {
+            var row = SOLO.Replace("'rank':1", $"'rank':1,'replayUrl':'{path}'");
+            return ProviderResponse<Standing>.Parse(HttpStatusCode.OK, "{'success':true,'data':" + row + "}");
+        }
+
+        private static HttpResponseMessage ReplayResponse(byte[] bytes, HttpStatusCode status = HttpStatusCode.OK,
+            string mediaType = "application/octet-stream")
+        {
+            var response = new HttpResponseMessage(status) { Content = new ByteArrayContent(bytes) };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mediaType);
+            return response;
+        }
+
+        private static byte[] RecordReplay(string directory, string scenario)
+        {
+            var song = LeaderboardBoardTests.Song(AvailableParts.Default);
+            var hash = scenario == "different song" ? HashWrapper.FromString(new string('a', 40)) : Song;
+            ProductionObjects.SetMember(song, "_hash", hash);
+            ProductionObjects.SetMember(song, "_name", new SortString("Test"));
+            ProductionObjects.SetMember(song, "_artist", new SortString("Artist"));
+            ProductionObjects.SetMember(song, "_charter", new SortString("Charter"));
+            var profile = new YargProfile { Name = "Player", CurrentInstrument = Instrument.FiveFretGuitar };
+            var parameters = EnginePreset.Default.FiveFretGuitar.Create(Array.Empty<float>(), Array.Empty<float>(), false);
+            parameters.SongSpeed = scenario == "invalid speed" ? double.NaN : 1;
+            var stats = new GuitarStats();
+            var inputs = new[] { GameInput.Create(scenario == "invalid input" ? double.NaN : 0, GuitarAction.Fret1, true) };
+            var frame = new ReplayFrame(profile, parameters, stats, inputs);
+            var data = new ReplayData(new(), new(), new(), false, new[] { frame, frame }, Array.Empty<double>());
+            var player = new GuitarReplayStats(profile.Name, false, stats);
+            var pauses = scenario == "invalid pause" ? new[] { new PauseInfo { PauseLength = -1 } } : Array.Empty<PauseInfo>();
+            var (saved, info) = ReplayIO.TrySerialize(directory, song, 1, 60, 0, StarAmount.None,
+                pauses, false, new ReplayStats[] { player, player }, data);
+            Assert.IsTrue(saved);
+            return File.ReadAllBytes(info.FilePath);
+        }
+
+        [TestCase("valid")]
+        [TestCase("different song")]
+        [TestCase("corrupt data")]
+        [TestCase("invalid speed")]
+        [TestCase("invalid input")]
+        [TestCase("invalid pause")]
+        public async Task ReplayDownloadChecksTheWholeRecordingForTheRequestedSong(string scenario)
+        {
+            string directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
+            try
+            {
+                var bytes = RecordReplay(directory, scenario);
+                if (scenario == "corrupt data")
+                {
+                    bytes[^1] ^= 1;
+                }
+                var handler = new Handler();
+                handler.Responses.Enqueue(ReplayResponse(bytes));
+                string path = Path.Combine(directory, "download.tmp");
+                Task<ReplayInfo> Download() => ReplayDownload.DownloadAsync(Address, ReplayStanding(), path, default, handler);
+                if (scenario == "valid")
+                {
+                    var info = await Download();
+                    Assert.AreEqual(2, info.Stats.Length);
+                    CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+                }
+                else
+                {
+                    Assert.ThrowsAsync<InvalidDataException>(() => Download());
+                }
+                CollectionAssert.AreEqual(new[] { new Uri("https://example.org/yarg/api/file/replay/1.replay") }, handler.Requests);
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [TestCase("../outside")]
+        [TestCase("file/../outside")]
+        [TestCase("//other.example/file")]
+        [TestCase("https://other.example/file")]
+        [TestCase("file/%2e%2e/path")]
+        [TestCase("file/data?token=value")]
+        public void BadReplayPathsNeverStartADownload(string url)
+        {
+            var handler = new Handler();
+            var entry = ReplayStanding(url);
+            Assert.IsNull(entry.ReplayUrl);
+            Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ReplayDownload.DownloadAsync(Address, entry, null, default, handler));
+            Assert.IsEmpty(handler.Requests);
+        }
+
+        [TestCase(HttpStatusCode.Redirect, "application/octet-stream", 1)]
+        [TestCase(HttpStatusCode.PartialContent, "application/octet-stream", 1)]
+        [TestCase(HttpStatusCode.OK, "text/html", 1)]
+        [TestCase(HttpStatusCode.OK, "application/octet-stream", 33554433)]
+        public void RejectsUnexpectedReplayResponses(HttpStatusCode status, string type, long size)
+        {
+            var handler = new Handler();
+            var response = ReplayResponse(new byte[1], status, type);
+            response.Content.Headers.ContentLength = size;
+            handler.Responses.Enqueue(response);
+            string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+            try
+            {
+                Assert.ThrowsAsync<InvalidDataException>(() =>
+                    ReplayDownload.DownloadAsync(Address, ReplayStanding(), path, default, handler));
+                Assert.AreEqual(1, handler.Requests.Count);
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        [Test]
+        public void StreamingLimitAppliesWithoutContentLength()
+        {
+            using var content = new ByteArrayContent(new byte[8193]);
+            content.Headers.ContentLength = null;
+            using var output = new MemoryStream();
+            Assert.ThrowsAsync<InvalidDataException>(() => LeaderboardClient.CopyBodyAsync(content, output, 8192, default));
+            Assert.LessOrEqual(output.Length, 8192);
         }
 
         [Test]

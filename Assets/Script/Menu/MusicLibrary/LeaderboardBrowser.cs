@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using TMPro;
@@ -8,12 +10,15 @@ using UnityEngine;
 using UnityEngine.Events;
 using YARG.Core;
 using YARG.Core.Game;
+using YARG.Core.Replays;
 using YARG.Core.Song;
 using YARG.Leaderboards;
 using YARG.Localization;
 using YARG.Menu.Dialogs;
+using YARG.Menu.History;
 using YARG.Menu.Persistent;
 using YARG.Player;
+using YARG.Replays;
 using YARG.Settings;
 using Object = UnityEngine.Object;
 
@@ -22,6 +27,7 @@ namespace YARG.Menu.MusicLibrary
     internal sealed class LeaderboardBrowser
     {
         private const string KEYS = "Menu.MusicLibrary.Leaderboards";
+        private readonly CancellationTokenSource _lifetime = new();
         private readonly SongEntry _song;
         private readonly SoloBoard[] _boards;
         private readonly ListDialog _dialog;
@@ -72,6 +78,8 @@ namespace YARG.Menu.MusicLibrary
             }
             finally
             {
+                browser._lifetime.Cancel();
+                browser._lifetime.Dispose();
                 browser._client?.Dispose();
             }
         }
@@ -159,7 +167,7 @@ namespace YARG.Menu.MusicLibrary
             _page = null;
             Reset(_title);
             Label(Localize.Key(KEYS, "Loading"));
-            var token = _dialog.destroyCancellationToken;
+            var token = _lifetime.Token;
             try
             {
                 if (_client == null)
@@ -424,9 +432,26 @@ namespace YARG.Menu.MusicLibrary
             ? $"{percentage:N2}%"
             : Localize.KeyFormat((KEYS, "Score"), entry.Score);
 
-        private void ShowDetails(Standing entry)
+        private void ShowDetails(Standing entry, ReplayInfo replay = null, string error = null)
         {
             Reset($"#{entry.Rank}   ·   {Score(entry)}   ·   {ProviderName(_address)}", ShowPage);
+            if (replay != null)
+            {
+                Label(Localize.Key(KEYS, "ReplaySaved"));
+                Footer("Menu.ScoreScreen.ViewReplay", () =>
+                {
+                    DialogManager.Instance.ClearDialog();
+                    ReplayViewType.ViewReplay(replay, _song).Forget();
+                });
+            }
+            else if (entry.ReplayUrl != null)
+            {
+                if (error != null)
+                {
+                    Label(error);
+                }
+                Footer(KEYS + ".DownloadReplay", () => DownloadReplay(entry).Forget());
+            }
             if (entry.ExpertReferenceScore is { } reference)
             {
                 Label(Localize.KeyFormat((KEYS, "Reference"), entry.Score, reference));
@@ -435,6 +460,31 @@ namespace YARG.Menu.MusicLibrary
             {
                 var part = slot.Part;
                 Choice($"{PlayerName(slot)}   ·   {LeaderboardBoards.PartName(part)}   ·   {part.Difficulty.ToLocalizedName()}", ShowPage);
+            }
+        }
+
+        private async UniTask DownloadReplay(Standing entry)
+        {
+            Reset(_title);
+            Label(Localize.Key(KEYS, "DownloadingReplay"));
+            try
+            {
+                var replay = await ReplayContainer.DownloadAsync(_address, entry, _lifetime.Token);
+                if (_dialog.IsOpen)
+                {
+                    ShowDetails(entry, replay);
+                }
+            }
+            catch (OperationCanceledException) when (!_dialog.IsOpen)
+            {
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException
+                                         or HttpRequestException or TimeoutException)
+            {
+                if (_dialog.IsOpen)
+                {
+                    ShowDetails(entry, error: Localize.Key(KEYS, "DownloadFailed"));
+                }
             }
         }
 

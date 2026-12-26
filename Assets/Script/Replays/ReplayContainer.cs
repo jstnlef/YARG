@@ -2,6 +2,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using Cysharp.Threading.Tasks;
 using UnityEngine;
 using YARG.Core.Engine.Drums;
 using YARG.Core.Engine.Guitar;
@@ -15,6 +17,7 @@ using YARG.Core.Song;
 using YARG.Core.Utility;
 using YARG.Gameplay.Player;
 using YARG.Helpers;
+using YARG.Leaderboards;
 
 namespace YARG.Replays
 {
@@ -55,14 +58,53 @@ namespace YARG.Replays
             LoadReplayCache();
             DiscoverReplayFiles();
 
-            _watcher.Created += OnReplayCreated;
-            _watcher.Deleted += OnReplayDeleted;
+            // Downloads also register files directly. Keep all changes to the replay maps on the main thread.
+            _watcher.Created += (_, e) => UniTask.Post(() => OnReplayCreated(e));
+            _watcher.Deleted += (_, e) => UniTask.Post(() => OnReplayDeleted(e));
         }
 
         public static void Destroy()
         {
             _watcher?.Dispose();
             WriteReplayCache();
+        }
+
+        public static async UniTask<ReplayInfo> DownloadAsync(Uri provider, Standing entry, CancellationToken token)
+        {
+            // The watcher must never see a partial or unvalidated replay.
+            string pending = Path.Combine(ReplayDirectory, $"{Guid.NewGuid():N}.tmp");
+            try
+            {
+                var download = await ReplayDownload.DownloadAsync(provider, entry, pending, token);
+                token.ThrowIfCancellationRequested();
+                if (_replayHashMap.TryGetValue(download.ReplayChecksum, out var existing))
+                {
+                    if (File.Exists(existing.FilePath))
+                    {
+                        if (!existing.SongChecksum.Equals(entry.SongHash))
+                        {
+                            throw new InvalidDataException("The existing replay belongs to another song.");
+                        }
+                        return existing;
+                    }
+                    RemoveReplay(existing.FilePath);
+                }
+
+                string path = Path.ChangeExtension(pending, ".replay");
+                File.Move(pending, path);
+                var (result, info) = ReplayIO.TryReadMetadata(path);
+                if (result != ReplayReadResult.Valid)
+                {
+                    File.Delete(path);
+                    throw new InvalidDataException("Could not import the downloaded replay.");
+                }
+                AddEntry(info);
+                return info;
+            }
+            finally
+            {
+                File.Delete(pending);
+            }
         }
 
         public static bool AddEntry(ReplayInfo entry)
@@ -175,7 +217,7 @@ namespace YARG.Replays
             var directory = new DirectoryInfo(ReplayDirectory);
             foreach (var file in directory.GetFiles("*.replay"))
             {
-                if (_replayFileMap.ContainsKey(file.Name))
+                if (_replayFileMap.ContainsKey(file.FullName))
                 {
                     continue;
                 }
@@ -190,10 +232,10 @@ namespace YARG.Replays
             WriteReplayCache();
         }
 
-        private static void OnReplayCreated(object sender, FileSystemEventArgs e)
+        private static void OnReplayCreated(FileSystemEventArgs e)
         {
             YargLogger.LogFormatDebug("Replay Created: {0}", e.Name);
-            if (_replayFileMap.ContainsKey(e.Name))
+            if (_replayFileMap.ContainsKey(e.FullPath) || !File.Exists(e.FullPath))
             {
                 return;
             }
@@ -224,12 +266,11 @@ namespace YARG.Replays
             WriteReplayCache();
         }
 
-        private static void OnReplayDeleted(object sender, FileSystemEventArgs e)
+        private static void OnReplayDeleted(FileSystemEventArgs e)
         {
-            YargLogger.LogFormatDebug("Replay Deleted: ", e.Name);
-            if (_replayFileMap.TryGetValue(e.Name, out var value))
+            YargLogger.LogFormatDebug("Replay Deleted: {0}", e.Name);
+            if (RemoveReplay(e.FullPath))
             {
-                RemoveReplay(e.Name);
                 WriteReplayCache();
             }
         }

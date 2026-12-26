@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Cysharp.Threading.Tasks;
 using UnityEngine;
 using YARG.Core.Chart;
 using YARG.Core.Logging;
@@ -104,7 +105,7 @@ namespace YARG.Menu.History
         }
 
         // AKA, the Play Replay Button
-        public override async void ViewClick()
+        public override void ViewClick()
         {
             if (_songEntry == null)
             {
@@ -122,6 +123,11 @@ namespace YARG.Menu.History
                 return;
             }
 
+            ViewReplay(_entry, _songEntry).Forget();
+        }
+
+        internal static async UniTask ViewReplay(ReplayInfo entry, SongEntry song)
+        {
             // Show warning
             if (SettingsManager.Settings.ShowEngineInconsistencyDialog)
             {
@@ -136,7 +142,7 @@ namespace YARG.Menu.History
                 await dialog.WaitUntilClosed();
             }
 
-            LoadIntoReplay(_entry, _songEntry);
+            LoadIntoReplay(entry, song);
         }
 
         private static SongChart? LoadReplayChart(SongEntry song, ReplayInfo entry)
