@@ -12,6 +12,7 @@ using YARG.Core.Game;
 using YARG.Helpers.Extensions;
 using YARG.Localization;
 using YARG.Menu.Data;
+using YARG.Menu.Dialogs;
 using YARG.Menu.Filters;
 using YARG.Menu.Persistent;
 using YARG.Menu.ProfileInfo;
@@ -35,6 +36,8 @@ namespace YARG.Menu.ProfileList
         private RawImage _customProfilePicture;
         [SerializeField]
         private GameObject _overviewButton;
+        [SerializeField]
+        private GameObject _accountsButton;
 
         [Space]
         [SerializeField]
@@ -297,9 +300,8 @@ namespace YARG.Menu.ProfileList
                 _customProfilePicture.gameObject.SetActive(false);
             }
 
-            // Enable/disable the overview button
-            _overviewButton.SetActive(!Profile.IsBot && PlayerContainer.IsProfileTaken(Profile));
-
+            _overviewButton.SetActive(!profile.IsBot);
+            _accountsButton.SetActive(LeaderboardAccounts.CanLink(profile));
 
             // Enable/disable the avatar delete/edit buttons
             _deleteButton.SetActive(!profile.IsBot && Profile.Avatar != null);
@@ -375,6 +377,14 @@ namespace YARG.Menu.ProfileList
                 // Update the UI
                 _profileName.text = Profile.Name;
                 _profileView.UpdateDisplay(Profile);
+            }
+        }
+
+        public void OpenLeaderboardAccounts()
+        {
+            if (PlayerContainer.IsProfileTaken(Profile) && LeaderboardAccounts.CanLink(Profile))
+            {
+                LeaderboardAccounts.ShowForProfile(Profile);
             }
         }
 

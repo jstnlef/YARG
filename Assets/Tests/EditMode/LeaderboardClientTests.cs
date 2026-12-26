@@ -25,6 +25,10 @@ namespace YARG.Tests.EditMode
             'capabilities':{ 'supportsBand':true, 'supportsLeaderboardRead':true,
                 'supportsAccounts':false, 'supportsReplayUpload':false, 'supportsAccountRegistration':false }
         }";
+        private static readonly string Accounts = INFO.Replace("'supportsAccounts':false", "'supportsAccounts':true")
+            .Replace("'supportsAccountRegistration':false", "'supportsAccountRegistration':true");
+        private const string ACCOUNT = @"{'accountId':'p1','displayName':'Alice'}";
+        private const string SESSION = @"{'token':'test-token','expiresAt':'2099-01-01T00:00:00Z','account':" + ACCOUNT + "}";
         private const string PLAYER = @"{'gameMode':'FiveFretGuitar','instrument':'FiveFretGuitar',
             'difficulty':'Expert','account':{'accountId':'p1','displayName':'Alice'}}";
         private const string GUEST = @"{'gameMode':'FiveFretGuitar','instrument':'FiveFretGuitar',
@@ -33,6 +37,7 @@ namespace YARG.Tests.EditMode
 
         private sealed class Handler : HttpMessageHandler
         {
+            public readonly Queue<(string Path, string Bearer, string Json)> Posts = new();
             public readonly List<Uri> Requests = new();
             public readonly Queue<HttpResponseMessage> Responses = new();
 
@@ -46,8 +51,18 @@ namespace YARG.Tests.EditMode
 
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
             {
-                Assert.AreEqual(HttpMethod.Get, request.Method);
-                Assert.IsNull(request.Headers.Authorization);
+                if (request.Method == HttpMethod.Post)
+                {
+                    var expected = Posts.Dequeue();
+                    Assert.AreEqual("/yarg/api/user/" + expected.Path, request.RequestUri.AbsolutePath);
+                    Assert.AreEqual(expected.Bearer, request.Headers.Authorization?.ToString());
+                    Assert.AreEqual(expected.Json, request.Content == null ? null : await request.Content.ReadAsStringAsync());
+                }
+                else
+                {
+                    Assert.AreEqual(HttpMethod.Get, request.Method);
+                    Assert.IsNull(request.Headers.Authorization);
+                }
                 Requests.Add(request.RequestUri);
                 if (Responses.Count == 0)
                 {
@@ -61,6 +76,75 @@ namespace YARG.Tests.EditMode
         {
             handler.Success(info);
             return LeaderboardClient.ConnectAsync(Address, handler, TimeSpan.FromSeconds(1));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task AccountRequestsAreScopedToTheProviderAndPublicReadsStayAnonymous(bool register)
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, Accounts);
+            handler.Posts.Enqueue((register ? "register" : "login", null, "{\"username\":\"a\",\"password\":\" p\\\" \"}"));
+            handler.Success(SESSION);
+            var session = await client.SignInAsync("a", " p\" ", register);
+            Assert.AreEqual("p1", session.Account.AccountId);
+            handler.Posts.Enqueue(("profile", "Bearer test-token", null));
+            handler.Success(ACCOUNT.Replace("Alice", "Bob"));
+            Assert.AreEqual("Bob", (await client.GetProfileAsync(session)).DisplayName);
+            Assert.AreEqual("Bob", session.Account.DisplayName);
+            handler.Success("{'songEligible':true,'submissionAllowed':true,'sourceFamily':'yarg','reasonCode':null}");
+            await client.GetSongStatusAsync(Song);
+            handler.Posts.Enqueue(("logout", "Bearer test-token", null));
+            handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.NoContent));
+            await client.LogoutAsync(session);
+            Assert.IsEmpty(handler.Posts);
+        }
+
+        [Test]
+        public async Task CredentialsRequireProviderCapabilities()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler);
+            Assert.ThrowsAsync<NotSupportedException>(() => client.SignInAsync("a", "p", false));
+            Assert.AreEqual(1, handler.Requests.Count);
+            var loginOnly = new Handler();
+            using var second = await Connect(loginOnly, Accounts.Replace("'supportsAccountRegistration':true",
+                "'supportsAccountRegistration':false"));
+            Assert.ThrowsAsync<NotSupportedException>(() => second.SignInAsync("a", "p", true));
+            Assert.AreEqual(1, loginOnly.Requests.Count);
+        }
+
+        [TestCase("test-token", "token\\r\\nInjected")]
+        [TestCase("test-token", "")]
+        [TestCase("2099", "2000")]
+        [TestCase("2099-01-01T00:00:00Z", "invalid")]
+        [TestCase("p1", "")]
+        public async Task InvalidSessionsAreRejected(string original, string replacement)
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, Accounts);
+            handler.Posts.Enqueue(("login", null, "{\"username\":\"a\",\"password\":\"p\"}"));
+            handler.Success(SESSION.Replace(original, replacement));
+            Assert.ThrowsAsync<InvalidDataException>(() => client.SignInAsync("a", "p", false));
+        }
+
+        [Test]
+        public async Task ASessionCannotBeRedirectedToAnotherPathOrChangeIdentity()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, Accounts);
+            handler.Posts.Enqueue(("login", null, "{\"username\":\"a\",\"password\":\"p\"}"));
+            handler.Success(SESSION);
+            var session = await client.SignInAsync("a", "p", false);
+            var other = new Handler();
+            other.Success(Accounts);
+            using var second = await LeaderboardClient.ConnectAsync(new Uri(Address, "/other/"), other, TimeSpan.FromSeconds(1));
+            Assert.ThrowsAsync<ArgumentException>(() => second.GetProfileAsync(session));
+            Assert.ThrowsAsync<ArgumentException>(() => second.LogoutAsync(session));
+            Assert.AreEqual(1, other.Requests.Count);
+            handler.Posts.Enqueue(("profile", "Bearer test-token", null));
+            handler.Success(ACCOUNT.Replace("p1", "p2"));
+            Assert.ThrowsAsync<InvalidDataException>(() => client.GetProfileAsync(session));
         }
 
         [TestCase("http://example.org/")]

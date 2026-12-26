@@ -190,6 +190,36 @@ namespace YARG.Tests.EditMode
             }
         }
 
+        [TestCase(false, false, true)]
+        [TestCase(true, false, false)]
+        [TestCase(false, true, false)]
+        public void LeaderboardAccountsAreOnlyAvailableToHumanProfiles(bool bot, bool guest, bool visible)
+        {
+            var player = AddPlayer(GameMode.FiveFretGuitar);
+            var profile = (YargProfile) Property(player, "Profile");
+            profile.IsBot = bot;
+            PlayersByProfile.Add(profile, player);
+            var guests = (HashSet<YargProfile>) Field(ContainerType, "_guestProfiles").GetValue(null);
+            var menu = Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>(MENU_PREFAB));
+            try
+            {
+                if (guest)
+                {
+                    guests.Add(profile);
+                }
+                var pane = menu.GetComponentInChildren(CenterPaneType, includeInactive: true);
+                Call(pane, "Awake");
+                Call(pane, "UpdateCenterPane", profile, null);
+                var accounts = (GameObject) Field(CenterPaneType, "_accountsButton").GetValue(pane);
+                Assert.That(accounts.activeSelf, Is.EqualTo(visible));
+            }
+            finally
+            {
+                guests.Remove(profile);
+                Object.DestroyImmediate(menu);
+            }
+        }
+
         private object AddGamepad()
         {
             var device = InputSystemType

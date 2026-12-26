@@ -1,11 +1,15 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using YARG.Core.Song;
 
 [assembly: InternalsVisibleTo("YARG.EditModeTests")]
@@ -122,14 +126,69 @@ namespace YARG.Leaderboards
             return $"leaderboards/song/{songHash.ToString().ToLowerInvariant()}/{board}?{query}";
         }
 
-        private async Task<T> GetAsync<T>(string path, CancellationToken cancellationToken)
+        public async Task<LeaderboardSession> SignInAsync(string username, string password, bool register,
+            CancellationToken cancellationToken = default)
         {
+            if (!Provider.SupportsAccounts || (register && !Provider.SupportsAccountRegistration))
+            {
+                throw new NotSupportedException("Provider does not support this account action.");
+            }
+
+            var credentials = new JObject { ["username"] = username, ["password"] = password };
+            var result = await SendAsync<SignInResponse>(HttpMethod.Post, register ? "user/register" : "user/login",
+                cancellationToken, credentials).ConfigureAwait(false);
+            return new LeaderboardSession(BaseAddress, result.Account, result.ExpiresAt, result.Token);
+        }
+
+        public async Task<PlayerAccount> GetProfileAsync(LeaderboardSession session, CancellationToken cancellationToken = default)
+        {
+            var account = await SendAsync<PlayerAccount>(HttpMethod.Post, "user/profile", cancellationToken,
+                session: session ?? throw new ArgumentNullException(nameof(session)));
+            session.Account.Refresh(account);
+            return session.Account;
+        }
+
+        public Task LogoutAsync(LeaderboardSession session, CancellationToken cancellationToken = default) =>
+            SendAsync<object>(HttpMethod.Post, "user/logout", cancellationToken,
+                session: session ?? throw new ArgumentNullException(nameof(session)));
+
+        private Task<T> GetAsync<T>(string path, CancellationToken cancellationToken) =>
+            SendAsync<T>(HttpMethod.Get, path, cancellationToken);
+
+        private async Task<T> SendAsync<T>(HttpMethod method, string path, CancellationToken cancellationToken,
+            JObject payload = null, LeaderboardSession session = null)
+        {
+            using var request = new HttpRequestMessage(method, path);
+            if (payload != null)
+            {
+                request.Content = new StringContent(payload.ToString(Formatting.None), Encoding.UTF8, "application/json");
+            }
+            if (session != null)
+            {
+                if (!Provider.SupportsAccounts || session.Provider != BaseAddress)
+                {
+                    throw new ArgumentException("The session does not belong to this provider.", nameof(session));
+                }
+                if (session.IsExpired)
+                {
+                    throw new ProviderException(HttpStatusCode.Unauthorized, "session_expired", false);
+                }
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
+            }
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(_http.Timeout);
             try
             {
-                using var response = await _http.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
                     .ConfigureAwait(false);
+                if (path == "user/logout" && response.IsSuccessStatusCode)
+                {
+                    if (response.StatusCode != HttpStatusCode.NoContent)
+                    {
+                        throw new InvalidDataException("Expected a no-content logout response.");
+                    }
+                    return default;
+                }
                 if (response.Content == null || (int) response.StatusCode is >= 300 and < 400)
                 {
                     throw new InvalidDataException("Expected a provider response without redirects.");

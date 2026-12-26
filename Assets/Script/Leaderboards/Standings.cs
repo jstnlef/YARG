@@ -101,11 +101,5 @@ namespace YARG.Leaderboards
         internal bool IsValid => GameMode != GameMode.Menu && Instrument != Instrument.Band &&
             (GameMode is GameMode.Vocals or GameMode.PartyVocals) == VocalSelection.HasValue &&
             AccountId != "" && DisplayName != "";
-
-        private sealed class PlayerAccount
-        {
-            [JsonRequired] public string AccountId { get; set; }
-            [JsonRequired] public string DisplayName { get; set; }
-        }
     }
 }

@@ -1,0 +1,93 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using Newtonsoft.Json;
+
+namespace YARG.Leaderboards
+{
+    // The account remains linked when the session expires, including during offline play.
+    [JsonObject(MemberSerialization.OptIn)]
+    public sealed class LeaderboardLink
+    {
+        [JsonRequired] public Guid ProfileId { get; private set; }
+        [JsonRequired] public Uri Provider { get; private set; }
+        [JsonRequired] public PlayerAccount Account { get; private set; }
+        [JsonRequired] public DateTimeOffset ExpiresAt { get; private set; }
+        [JsonRequired] private Guid SessionId { get; set; }
+
+        private LeaderboardSession _session;
+        public bool IsSessionSaved => SessionId != Guid.Empty;
+        public bool RequiresSignIn => ExpiresAt <= DateTimeOffset.UtcNow || (_session == null && !IsSessionSaved);
+
+        internal bool IsValid => ProfileId != Guid.Empty && Provider.IsAbsoluteUri &&
+            LeaderboardSettings.ParseAddress(Provider.AbsoluteUri) == Provider && Account.IsValid;
+
+        [JsonConstructor]
+        private LeaderboardLink() { }
+
+        internal LeaderboardLink(Guid profileId, LeaderboardSession session)
+        {
+            ProfileId = profileId;
+            Provider = session.Provider;
+            Account = session.Account;
+            ExpiresAt = session.ExpiresAt;
+            _session = session;
+        }
+
+        // Changing the destination or identity in settings must never redirect a saved credential.
+        private string Key(Guid id)
+        {
+            using var hash = SHA256.Create();
+            var bytes = Encoding.UTF8.GetBytes($"{id:N}:{ProfileId:N}:{Provider.AbsoluteUri}\n{Account.AccountId}");
+            return "YARG-" + BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "");
+        }
+
+        internal async Task SaveAsync(ITokenStore store)
+        {
+            var id = Guid.NewGuid();
+            if (await store.WriteAsync(Key(id), _session.Token))
+            {
+                SessionId = id;
+            }
+        }
+
+        internal async Task<LeaderboardSession> RestoreAsync(ITokenStore store)
+        {
+            var id = SessionId;
+            if (ExpiresAt <= DateTimeOffset.UtcNow)
+            {
+                ForgetSession(store);
+                return null;
+            }
+            if (_session == null && IsSessionSaved)
+            {
+                var token = await store.ReadAsync(Key(id));
+                if (token != null && id == SessionId)
+                {
+                    try
+                    {
+                        _session = new LeaderboardSession(Provider, Account, ExpiresAt, token);
+                    }
+                    catch (InvalidDataException)
+                    {
+                        ForgetSession(store);
+                    }
+                }
+            }
+            return _session;
+        }
+
+        internal void ForgetSession(ITokenStore store)
+        {
+            _session = null;
+            if (IsSessionSaved)
+            {
+                var id = SessionId;
+                SessionId = Guid.Empty;
+                _ = store.DeleteAsync(Key(id));
+            }
+        }
+    }
+}

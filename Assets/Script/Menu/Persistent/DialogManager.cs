@@ -190,6 +190,21 @@ namespace YARG.Menu.Persistent
             return dialog;
         }
 
+        public LeaderboardProviderDialog ShowLeaderboardSignIn(string profile, Uri provider, bool register,
+            Action<string, string, bool> signIn)
+        {
+            var dialog = ShowDialog(_leaderboardProviderDialog);
+            dialog.InitializeSignIn(profile, provider, signIn);
+            dialog.ClearButtons();
+            dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, ClearDialog);
+            if (register)
+            {
+                dialog.AddDialogButton("Settings.Leaderboards.Register", MenuData.Colors.BrightButton, dialog.Register);
+            }
+            dialog.AddDialogButton("Settings.Leaderboards.SignIn", MenuData.Colors.ConfirmButton, dialog.Submit);
+            return dialog;
+        }
+
         public void ShowLeaderboardProviderDialog(Uri previous = null)
         {
             var dialog = ShowDialog(_leaderboardProviderDialog);

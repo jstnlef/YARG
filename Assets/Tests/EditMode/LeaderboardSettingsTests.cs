@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using YARG.Leaderboards;
 using static YARG.Tests.EditMode.ProductionObjects;
@@ -147,6 +151,128 @@ namespace YARG.Tests.EditMode
                 Assert.AreEqual(1, settings.CustomProviders.Count);
                 Assert.AreEqual("Valid", settings.CustomProviders[First]);
             });
+        }
+
+        private sealed class Tokens : ITokenStore
+        {
+            private readonly Dictionary<string, string> _tokens = new();
+            public bool Available = true;
+            public Task<bool> WriteAsync(string key, string token) => Task.FromResult(Available && _tokens.TryAdd(key, token));
+            public Task<string> ReadAsync(string key) => Task.FromResult(_tokens.TryGetValue(key, out string value) ? value : null);
+            public Task DeleteAsync(string key) => Task.FromResult(_tokens.Remove(key));
+        }
+
+        private static LeaderboardSession Session(Uri provider, string id, string token = "test-secret")
+        {
+            var account = ProviderResponse<PlayerAccount>.Parse(HttpStatusCode.OK,
+                "{\"success\":true,\"data\":{\"accountId\":\"" + id + "\",\"displayName\":\"Alice\"}}");
+            return new LeaderboardSession(provider, account, DateTimeOffset.UtcNow.AddDays(1), token);
+        }
+
+        private static LeaderboardSettings Reload(LeaderboardSettings settings, string from = null, string to = null)
+        {
+            LeaderboardSettings saved = null;
+            WithSettingsFile((file, container, path) =>
+            {
+                SetMember(container, "Leaderboards", settings);
+                Call(file, "Save", container);
+                string json = File.ReadAllText(path);
+                StringAssert.DoesNotContain("test-secret", json);
+                if (from != null)
+                {
+                    StringAssert.Contains(from, json);
+                    File.WriteAllText(path, json.Replace(from, to));
+                }
+                saved = (LeaderboardSettings) GetMember(Call(file, "Load"), "Leaderboards");
+                saved.Tokens = settings.Tokens;
+            });
+            return saved;
+        }
+
+        [Test]
+        public async Task LinksSurviveRestartByProfileAndProviderUntilRemoved()
+        {
+            var settings = new LeaderboardSettings { Tokens = new Tokens() };
+            var alice = Guid.NewGuid();
+            var bob = Guid.NewGuid();
+            settings.Add(First, "One");
+            settings.Add(Second, "Two");
+            await settings.LinkAsync(alice, Session(First, "1"));
+            await settings.LinkAsync(alice, Session(Second, "1", "test-secret-two"));
+            await settings.LinkAsync(bob, Session(First, "2", "test-secret-bob"));
+            settings.Edit(First, First, "Renamed");
+            settings = Reload(settings);
+            var one = settings.FindLink(First, alice);
+            Assert.IsFalse(one.RequiresSignIn);
+            Assert.AreEqual("test-secret", (await settings.GetSessionAsync(one)).Token);
+            Assert.AreEqual("test-secret-two", (await settings.GetSessionAsync(settings.FindLink(Second, alice))).Token);
+            Assert.AreEqual("test-secret-bob", (await settings.GetSessionAsync(settings.FindLink(First, bob))).Token);
+            settings.RemoveProfile(alice);
+            Assert.IsNull(await settings.GetSessionAsync(one));
+            Assert.IsNull(settings.FindLink(Second, alice));
+            Assert.IsNotNull(settings.FindLink(First, bob));
+            settings.Edit(First, Official, "Moved");
+            Assert.IsNull(settings.FindLink(First, bob));
+            Assert.IsNull(settings.FindLink(Official, bob));
+        }
+
+        [Test]
+        public async Task EditingSettingsCannotRedirectStoredCredentials()
+        {
+            var settings = new LeaderboardSettings { Tokens = new Tokens() };
+            var id = Guid.NewGuid();
+            settings.Add(First, "One");
+            await settings.LinkAsync(id, Session(First, "1"));
+            var redirected = Reload(settings, First.AbsoluteUri, Second.AbsoluteUri);
+            var link = redirected.FindLink(Second, id);
+            Assert.IsNotNull(link);
+            Assert.IsNull(await redirected.GetSessionAsync(link));
+            var other = Guid.NewGuid();
+            var reassigned = Reload(settings, id.ToString(), other.ToString());
+            Assert.IsNull(await reassigned.GetSessionAsync(reassigned.FindLink(First, other)));
+        }
+
+        [Test]
+        public async Task SessionLossPreservesAttributionAndRequiresExplicitUnlinkToChangeAccount()
+        {
+            var store = new Tokens { Available = false };
+            var settings = new LeaderboardSettings { Tokens = store };
+            var id = Guid.NewGuid();
+            settings.Add(First, "One");
+            var link = await settings.LinkAsync(id, Session(First, "1"));
+            Assert.IsFalse(link.IsSessionSaved);
+            Assert.IsFalse(link.RequiresSignIn);
+            Assert.IsNotNull(await settings.GetSessionAsync(link));
+            settings = Reload(settings);
+            link = settings.FindLink(First, id);
+            Assert.AreEqual("1", link.Account.AccountId);
+            Assert.IsTrue(link.RequiresSignIn);
+            Assert.IsNull(await settings.GetSessionAsync(link));
+            Assert.ThrowsAsync<InvalidOperationException>(() => settings.LinkAsync(id, Session(First, "2")));
+            store.Available = true;
+            link = await settings.LinkAsync(id, Session(First, "1"));
+            settings.ForgetSession(link);
+            Assert.IsNull(await settings.GetSessionAsync(link));
+            Assert.AreSame(link, settings.FindLink(First, id));
+            settings.Unlink(link);
+            Assert.AreEqual("2", (await settings.LinkAsync(id, Session(First, "2"))).Account.AccountId);
+        }
+
+        [Test]
+        public async Task ExpiredAndCancelledSessionsDoNotSignIn()
+        {
+            var settings = new LeaderboardSettings { Tokens = new Tokens() };
+            var id = Guid.NewGuid();
+            settings.Add(First, "One");
+            var session = Session(First, "1");
+            Assert.CatchAsync<OperationCanceledException>(() => settings.LinkAsync(id, session, new CancellationToken(true)));
+            Assert.IsNull(settings.FindLink(First, id));
+            var link = await settings.LinkAsync(id, session);
+            SetMember(link, "ExpiresAt", DateTimeOffset.UtcNow.AddDays(-1));
+            Assert.IsTrue(link.RequiresSignIn);
+            Assert.IsNull(await settings.GetSessionAsync(link));
+            Assert.IsFalse(link.IsSessionSaved);
+            Assert.AreSame(link, settings.FindLink(First, id));
         }
 
         private static void WithSettingsFile(Action<Type, object, string> test)

@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -12,6 +15,8 @@ namespace YARG.Leaderboards
     {
         private readonly Dictionary<Uri, string> _custom = new();
         private readonly List<Uri> _enabled = new();
+        private readonly List<LeaderboardLink> _links = new();
+        internal ITokenStore Tokens { get; set; } = new SystemCredentialStore();
 
         public IReadOnlyDictionary<Uri, string> CustomProviders { get; }
         public Uri OfficialProvider { get; }
@@ -81,6 +86,65 @@ namespace YARG.Leaderboards
                 throw new ArgumentException("Expected a saved custom provider.", nameof(address));
             }
             _enabled.Remove(provider);
+            foreach (var link in _links.Where(l => l.Provider == provider).ToArray())
+            {
+                Unlink(link);
+            }
+        }
+
+        public LeaderboardLink FindLink(Uri address, Guid profileId)
+        {
+            var provider = NormalizeAddress(address);
+            return _links.Find(l => l.Provider == provider && l.ProfileId == profileId);
+        }
+
+        public async Task<LeaderboardLink> LinkAsync(Guid profileId, LeaderboardSession session,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var provider = session.Provider;
+            var previous = FindLink(provider, profileId);
+            if (!IsConfigured(provider) || profileId == Guid.Empty || session.IsExpired ||
+                (previous != null && previous.Account.AccountId != session.Account.AccountId))
+            {
+                throw new InvalidOperationException("Unlink the previous account before changing identity.");
+            }
+
+            var link = new LeaderboardLink(profileId, session);
+            await link.SaveAsync(Tokens);
+            if (cancellationToken.IsCancellationRequested || !IsConfigured(provider) || FindLink(provider, profileId) != previous)
+            {
+                link.ForgetSession(Tokens);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new InvalidOperationException("The leaderboard link changed during sign-in.");
+            }
+            if (previous != null)
+            {
+                Unlink(previous);
+            }
+            _links.Add(link);
+            return link;
+        }
+
+        public Task<LeaderboardSession> GetSessionAsync(LeaderboardLink link) =>
+            _links.Contains(link) ? link.RestoreAsync(Tokens) : Task.FromResult<LeaderboardSession>(null);
+
+        public void ForgetSession(LeaderboardLink link) => link.ForgetSession(Tokens);
+
+        public void Unlink(LeaderboardLink link)
+        {
+            if (_links.Remove(link))
+            {
+                link.ForgetSession(Tokens);
+            }
+        }
+
+        public void RemoveProfile(Guid profileId)
+        {
+            foreach (var link in _links.Where(l => l.ProfileId == profileId).ToArray())
+            {
+                Unlink(link);
+            }
         }
 
         public static Uri ParseAddress(string text) =>
@@ -104,7 +168,7 @@ namespace YARG.Leaderboards
         {
             public override void WriteJson(JsonWriter writer, LeaderboardSettings value, JsonSerializer serializer)
             {
-                serializer.Serialize(writer, new { value.EnabledProviders, value.CustomProviders });
+                serializer.Serialize(writer, new { value.EnabledProviders, value.CustomProviders, Links = value._links });
             }
 
             public override LeaderboardSettings ReadJson(JsonReader reader, Type objectType, LeaderboardSettings existingValue,
@@ -113,6 +177,7 @@ namespace YARG.Leaderboards
                 var settings = existingValue ?? new LeaderboardSettings();
                 settings._custom.Clear();
                 settings._enabled.Clear();
+                settings._links.Clear();
                 var data = JToken.Load(reader) as JObject;
                 // A bad destination must not reset unrelated settings or enable a different provider.
                 if (data?["CustomProviders"] is JObject providers)
@@ -135,6 +200,25 @@ namespace YARG.Leaderboards
                         if (address != null && settings.IsConfigured(address))
                         {
                             settings.SetEnabled(address, true);
+                        }
+                    }
+                }
+                if (data?["Links"] is JArray links)
+                {
+                    foreach (var item in links.OfType<JObject>())
+                    {
+                        try
+                        {
+                            var link = item.ToObject<LeaderboardLink>();
+                            if (link.IsValid && settings.IsConfigured(link.Provider) &&
+                                settings.FindLink(link.Provider, link.ProfileId) == null)
+                            {
+                                settings._links.Add(link);
+                            }
+                        }
+                        catch (JsonException)
+                        {
+                            // Ignore a malformed link without losing other profiles or settings.
                         }
                     }
                 }

@@ -6,6 +6,7 @@ using UnityEngine;
 using YARG.Leaderboards;
 using YARG.Localization;
 using YARG.Menu.Data;
+using YARG.Menu.Dialogs;
 using YARG.Menu.Navigation;
 using YARG.Menu.Persistent;
 using YARG.Menu.Settings;
@@ -52,6 +53,7 @@ namespace YARG.Settings.Metadata
                         SettingsMenu.Instance.RefreshSettingsKeepPosition();
                     })
                 };
+                buttons.Add(new Button("Accounts", () => LeaderboardAccounts.ShowForProvider(address)));
                 if (!GlobalVariables.OfflineMode)
                 {
                     buttons.Add(new Button("Test", () => TestConnection(address).Forget()));
