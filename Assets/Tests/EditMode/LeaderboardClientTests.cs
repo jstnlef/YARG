@@ -61,7 +61,9 @@ namespace YARG.Tests.EditMode
                 else
                 {
                     Assert.AreEqual(HttpMethod.Get, request.Method);
-                    Assert.IsNull(request.Headers.Authorization);
+                    string expected = request.RequestUri.AbsolutePath.EndsWith("/leaderboards/me/summary")
+                        ? "Bearer test-token" : null;
+                    Assert.AreEqual(expected, request.Headers.Authorization?.ToString());
                 }
                 Requests.Add(request.RequestUri);
                 if (Responses.Count == 0)
@@ -98,6 +100,94 @@ namespace YARG.Tests.EditMode
             handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.NoContent));
             await client.LogoutAsync(session);
             Assert.IsEmpty(handler.Posts);
+        }
+
+        private static LeaderboardSession Session(LeaderboardClient client) =>
+            new(client.BaseAddress, ProviderResponse<PlayerAccount>.Parse(HttpStatusCode.OK,
+                "{'success':true,'data':" + ACCOUNT + "}"), DateTimeOffset.UtcNow.AddHours(1), "test-token");
+
+        [Test]
+        public async Task PersonalSummaryPreservesMixedBoardOrderFiltersAndCursors()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, Accounts.Replace("'extra':true", "'enginePresets':['Default','Precision']"));
+            var session = Session(client);
+            string solo = SOLO.Replace("'rank':1", "'rank':9,'enginePreset':'Precision'");
+            string band = SOLO.Replace(PLAYER, GUEST + "," + PLAYER)
+                .Replace("'rank':1", "'rank':2,'expertReferenceScore':100");
+            handler.Success($"{{'entries':[{solo},{band}],'nextCursor':'a/b?+'}}");
+            handler.Success("{'entries':[],'nextCursor':null}");
+            var page = await client.GetSummaryAsync(session, Song, 2);
+            Assert.AreEqual(9, page.Entries[0].Rank);
+            Assert.AreEqual("Precision", page.Entries[0].EnginePreset);
+            Assert.IsFalse(page.Entries[0].IsBand);
+            Assert.IsTrue(page.Entries[1].IsBand);
+            Assert.IsTrue(page.Entries[1].Slots[0].IsGuest);
+            Assert.AreEqual(120d, page.Entries[1].ExpertPercentage);
+            var last = await client.GetSummaryAsync(session, Song, 2, page.NextCursor);
+            string path = $"/yarg/api/leaderboards/me/summary?songHash={HASH}&limit=2";
+            Assert.AreEqual(path, handler.Requests[1].PathAndQuery);
+            Assert.AreEqual(path + "&cursor=a%2Fb%3F%2B", handler.Requests[2].PathAndQuery);
+            Assert.IsEmpty(last.Entries);
+            Assert.IsNull(last.NextCursor);
+
+            handler.Success("{'entries':[],'nextCursor':null}");
+            await client.GetBandAsync(Song);
+        }
+
+        [Test]
+        public async Task UnfilteredSummaryAcceptsMultipleSongsAndBandsWithoutAReference()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, Accounts);
+            string band = SOLO.Replace(PLAYER, PLAYER + "," + GUEST).Replace(HASH, new string('a', 40));
+            handler.Success($"{{'entries':[{SOLO},{band}],'nextCursor':null}}");
+            var page = await client.GetSummaryAsync(Session(client));
+            Assert.AreEqual("/yarg/api/leaderboards/me/summary?limit=25", handler.Requests[1].PathAndQuery);
+            Assert.AreNotEqual(page.Entries[0].SongHash, page.Entries[1].SongHash);
+            Assert.IsNull(page.Entries[1].ExpertPercentage);
+        }
+
+        [TestCase("p1", "someone-else", false)]
+        [TestCase(HASH, "0123456789abcdef0123456789abcdef01234567", false)]
+        [TestCase("'rank':1", "'rank':1,'expertReferenceScore':100", false)]
+        [TestCase("'enginePreset':'Default'", "'enginePreset':'Casual'", false)]
+        [TestCase(",'enginePreset':'Default'", "", false)]
+        [TestCase(PLAYER, GUEST, false)]
+        [TestCase(PLAYER, "", false)]
+        [TestCase(PLAYER, PLAYER + "," + GUEST, true)]
+        public async Task PersonalSummaryRejectsUnrelatedOrUnsupportedStandings(string original, string replacement,
+            bool band)
+        {
+            var handler = new Handler();
+            string info = Accounts.Replace("'supportsBand':true", "'supportsBand':false")
+                .Replace("'extra':true", "'enginePresets':['Default']");
+            using var client = await Connect(handler, info);
+            string valid = band ? SOLO : SOLO.Replace("'rank':1", "'rank':1,'enginePreset':'Default'");
+            string row = valid.Replace(original, replacement);
+            handler.Success($"{{'entries':[{row}],'nextCursor':null}}");
+            Assert.ThrowsAsync<InvalidDataException>(() => client.GetSummaryAsync(Session(client), Song));
+        }
+
+        [Test]
+        public async Task SummaryRequiresAnAccountAndReadAccessToThisProvider()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, Accounts);
+            var session = Session(client);
+            Assert.ThrowsAsync<ArgumentNullException>(() => client.GetSummaryAsync(null));
+            Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.GetSummaryAsync(session, limit: 101));
+            Assert.ThrowsAsync<ArgumentException>(() => client.GetSummaryAsync(session, cursor: ""));
+            var other = new Handler();
+            other.Success(Accounts);
+            using var second = await LeaderboardClient.ConnectAsync(new Uri(Address, "/other/"), other, TimeSpan.FromSeconds(1));
+            Assert.ThrowsAsync<ArgumentException>(() => second.GetSummaryAsync(session));
+            using var anonymous = await Connect(new Handler());
+            Assert.ThrowsAsync<NotSupportedException>(() => anonymous.GetSummaryAsync(session));
+            using var noRead = await Connect(new Handler(), Accounts.Replace("'supportsLeaderboardRead':true", "'supportsLeaderboardRead':false"));
+            Assert.ThrowsAsync<NotSupportedException>(() => noRead.GetSummaryAsync(session));
+            Assert.AreEqual(1, handler.Requests.Count);
+            Assert.AreEqual(1, other.Requests.Count);
         }
 
         [Test]

@@ -85,9 +85,11 @@ namespace YARG.Leaderboards
                 query += "&enginePreset=" + Uri.EscapeDataString(enginePreset);
             }
 
-            string path = BoardPath(songHash, "solo", limit, cursor, query);
+            string path = PagePath($"song/{songHash.ToString().ToLowerInvariant()}/solo", limit, cursor, query);
             var page = await GetAsync<StandingPage>(path, cancellationToken).ConfigureAwait(false);
-            page.Validate(songHash, limit, board, enginePreset ?? Provider.EnginePresets.FirstOrDefault());
+            string preset = enginePreset ?? Provider.EnginePresets.FirstOrDefault();
+            page.Validate(songHash, limit, entry => !entry.IsBand && entry.Slots[0].Part.Equals(board) &&
+                (preset == null || entry.EnginePreset == preset));
             return page;
         }
 
@@ -98,13 +100,33 @@ namespace YARG.Leaderboards
             {
                 throw new NotSupportedException("This provider does not support bands.");
             }
-            string path = BoardPath(songHash, "band", limit, cursor);
+            string path = PagePath($"song/{songHash.ToString().ToLowerInvariant()}/band", limit, cursor);
             var page = await GetAsync<StandingPage>(path, cancellationToken).ConfigureAwait(false);
-            page.Validate(songHash, limit);
+            page.Validate(songHash, limit, entry => entry.IsBand);
             return page;
         }
 
-        private string BoardPath(HashWrapper songHash, string board, int limit, string cursor, string filters = null)
+        public async Task<StandingPage> GetSummaryAsync(LeaderboardSession session, HashWrapper? songHash = null,
+            int limit = 25, string cursor = null, CancellationToken cancellationToken = default)
+        {
+            if (!Provider.SupportsAccounts)
+            {
+                throw new NotSupportedException("This provider does not support accounts.");
+            }
+
+            string filter = songHash is { } hash ? $"songHash={hash.ToString().ToLowerInvariant()}" : null;
+            string path = PagePath("me/summary", limit, cursor, filter);
+            var page = await SendAsync<StandingPage>(HttpMethod.Get, path, cancellationToken,
+                session: session ?? throw new ArgumentNullException(nameof(session))).ConfigureAwait(false);
+
+            page.Validate(songHash, limit, entry =>
+                entry.Includes(session.Account) &&
+                (entry.IsBand ? Provider.SupportsBand :
+                    Provider.EnginePresets.Count == 0 || Provider.EnginePresets.Contains(entry.EnginePreset)));
+            return page;
+        }
+
+        private string PagePath(string board, int limit, string cursor, string filters = null)
         {
             if (!Provider.SupportsLeaderboardRead)
             {
@@ -123,7 +145,7 @@ namespace YARG.Leaderboards
             {
                 query += "&cursor=" + Uri.EscapeDataString(cursor);
             }
-            return $"leaderboards/song/{songHash.ToString().ToLowerInvariant()}/{board}?{query}";
+            return $"leaderboards/{board}?{query}";
         }
 
         public async Task<LeaderboardSession> SignInAsync(string username, string password, bool register,

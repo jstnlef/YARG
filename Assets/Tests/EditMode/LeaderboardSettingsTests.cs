@@ -203,6 +203,48 @@ namespace YARG.Tests.EditMode
         }
 
         [Test]
+        public async Task MyRanksOnlyOffersConnectedHumanPlayersOnTheSelectedProvider()
+        {
+            using var temporary = new TemporarySettings();
+            var providers = (LeaderboardSettings) GetMember(temporary.Current, "Leaderboards");
+            providers.Tokens = new Tokens();
+            providers.Add(First, "First");
+            providers.Add(Second, "Second");
+            providers.SetEnabled(First, true);
+
+            var container = Find("YARG.Player.PlayerContainer");
+            var players = (IList) GetMember(container, "_players");
+            var browser = Find("YARG.Menu.MusicLibrary.LeaderboardBrowser");
+            IEnumerable<(YargProfile, LeaderboardLink)> Choices(Uri provider) =>
+                (IEnumerable<(YargProfile, LeaderboardLink)>) Call(browser, "LinkedPlayers", provider);
+
+            var profile = new YargProfile(Guid.NewGuid());
+            var first = await providers.LinkAsync(profile.Id, Session(First, "1"));
+            var second = await providers.LinkAsync(profile.Id, Session(Second, "2"));
+            Assert.IsEmpty(Choices(First));
+            var player = Call(container, "CreatePlaceholderPlayer", profile);
+            players.Add(player);
+            try
+            {
+                CollectionAssert.AreEqual(new[] { (profile, first) }, Choices(First));
+                providers.SetEnabled(Second, true);
+                CollectionAssert.AreEqual(new[] { (profile, first) }, Choices(First));
+                CollectionAssert.AreEqual(new[] { (profile, second) }, Choices(Second));
+                profile.IsBot = true;
+                Assert.IsEmpty(Choices(First));
+                profile.IsBot = false;
+                SetMember(player, "IsReplay", true);
+                Assert.IsEmpty(Choices(First));
+            }
+            finally
+            {
+                players.Remove(player);
+                Call(container, "UntrackPlaceholderPlayer", player);
+                Call(player, "Dispose");
+            }
+        }
+
+        [Test]
         public async Task DateLikeNamesAndAccountIdsRemainExactAcrossRestarts()
         {
             const string name = "2026-01-02T03:04:05Z";

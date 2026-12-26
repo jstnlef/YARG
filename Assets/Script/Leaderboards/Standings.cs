@@ -38,10 +38,11 @@ namespace YARG.Leaderboards
         [JsonProperty(Required = Required.AllowNull)] public string NextCursor { get; private set; }
 
         // Preserve the provider's order, including ties and rank gaps across pages.
-        internal void Validate(HashWrapper song, int limit, SoloBoard? solo = null, string preset = null)
+        internal void Validate(HashWrapper? song, int limit, Func<Standing, bool> matches)
         {
             if (NextCursor == "" || Entries.Count > limit ||
-                !Entries.All(entry => entry != null && entry.SongHash.Equals(song) && entry.Matches(solo, preset)))
+                !Entries.All(entry => entry != null && (!song.HasValue || entry.SongHash.Equals(song.Value)) &&
+                    entry.IsValid() && matches(entry)))
             {
                 throw new InvalidDataException("Invalid standings page for the requested board.");
             }
@@ -63,19 +64,20 @@ namespace YARG.Leaderboards
         public double? ExpertPercentage => 100d * Score / ExpertReferenceScore;
         [JsonIgnore] public string ReplayUrl { get; private set; }
 
-        internal bool Matches(SoloBoard? solo, string preset)
+        public bool IsBand => Slots.Count > 1;
+
+        public bool Includes(PlayerAccount account) => Slots.Any(slot => slot.AccountId == account.AccountId);
+
+        internal bool IsValid()
         {
             if (EntryId.Length == 0 || Rank < 1 || Score < 0 ||
                 Slots.Any(slot => slot == null || !slot.IsValid) || Slots.All(slot => slot.IsGuest))
             {
                 return false;
             }
-            if (solo.HasValue)
-            {
-                return Slots.Count == 1 && Slots[0].Part.Equals(solo.Value) && ExpertReferenceScore == null &&
-                    EnginePreset != "" && (preset == null || EnginePreset == preset);
-            }
-            return Slots.Count > 1 && EnginePreset == null && ExpertReferenceScore is null or > 0;
+            return IsBand
+                ? EnginePreset == null && ExpertReferenceScore is null or > 0
+                : ExpertReferenceScore == null && EnginePreset != "";
         }
 
         // An unusable download link must leave the standing visible.

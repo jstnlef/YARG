@@ -1,16 +1,19 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Cysharp.Threading.Tasks;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
 using YARG.Core;
+using YARG.Core.Game;
 using YARG.Core.Song;
 using YARG.Leaderboards;
 using YARG.Localization;
 using YARG.Menu.Dialogs;
 using YARG.Menu.Persistent;
+using YARG.Player;
 using YARG.Settings;
 using Object = UnityEngine.Object;
 
@@ -23,8 +26,10 @@ namespace YARG.Menu.MusicLibrary
         private readonly SoloBoard[] _boards;
         private readonly ListDialog _dialog;
         private readonly LeaderboardSettings _providers = SettingsManager.Settings.Leaderboards;
-        private readonly Stack<string> _cursors = new();
-
+        private Stack<string> _cursors = new();
+        private (StandingPage Page, Stack<string> Cursors) _standings;
+        private (YargProfile Profile, LeaderboardLink Link)[] _accounts;
+        private LeaderboardLink _link;
         private string _title;
         private Uri _address;
         private LeaderboardClient _client;
@@ -84,6 +89,54 @@ namespace YARG.Menu.MusicLibrary
             }
         }
 
+        private static IEnumerable<(YargProfile Profile, LeaderboardLink Link)> LinkedPlayers(Uri provider)
+        {
+            var providers = SettingsManager.Settings.Leaderboards;
+            foreach (var player in PlayerContainer.Players)
+            {
+                if (player.IsReplay || !LeaderboardAccounts.CanLink(player.Profile))
+                {
+                    continue;
+                }
+                var link = providers.FindLink(provider, player.Profile.Id);
+                if (link != null)
+                {
+                    yield return (player.Profile, link);
+                }
+            }
+        }
+
+        private void ChooseAccount()
+        {
+            if (_accounts.Length == 1)
+            {
+                ShowRanks(_accounts[0].Link);
+                return;
+            }
+
+            Reset(Localize.Key(KEYS, "ChooseAccount"), ReturnToBoard);
+            foreach (var (profile, link) in _accounts)
+            {
+                Choice($"{profile.Name}   ·   {link.Account.DisplayName}", () => ShowRanks(link));
+            }
+        }
+
+        private void ShowRanks(LeaderboardLink link)
+        {
+            _standings = (_page, _cursors);
+            _cursors = new();
+            _link = link;
+            Reload();
+        }
+
+        private void BackToStandings()
+        {
+            _link = null;
+            (_page, _cursors) = _standings;
+            _standings = default;
+            ReturnToBoard();
+        }
+
         private void Connect(Uri address)
         {
             _client?.Dispose();
@@ -124,6 +177,11 @@ namespace YARG.Menu.MusicLibrary
                 if (!info.SupportsLeaderboardRead)
                 {
                     Unavailable(Localize.Key(KEYS, "NoBoards"));
+                    return;
+                }
+                if (_link != null)
+                {
+                    await LoadSummary(token);
                     return;
                 }
                 if (!_solo.HasValue && !info.SupportsBand)
@@ -168,15 +226,55 @@ namespace YARG.Menu.MusicLibrary
             }
         }
 
+        private async UniTask LoadSummary(CancellationToken token)
+        {
+            var session = await _providers.GetSessionAsync(_link);
+            if (!_dialog.IsOpen)
+            {
+                return;
+            }
+            if (session != null)
+            {
+                try
+                {
+                    _page = await _client.GetSummaryAsync(session, _song.Hash, cursor: _cursors.Peek(), cancellationToken: token);
+                    if (_dialog.IsOpen)
+                    {
+                        ShowPage();
+                    }
+                    return;
+                }
+                catch (ProviderException e) when (e.Code == "session_expired")
+                {
+                    _providers.ForgetSession(_link);
+                    SettingsManager.SaveSettings();
+                }
+            }
+
+            if (_dialog.IsOpen)
+            {
+                Unavailable(Localize.Key("Settings.Leaderboards.SignInAgain"));
+                Footer("Settings.Leaderboards.Accounts", () =>
+                {
+                    DialogManager.Instance.ClearDialog();
+                    LeaderboardAccounts.ShowForProvider(_address);
+                });
+            }
+        }
+
         private void Unavailable(string message, bool showFilters = false)
         {
-            Reset(_title);
+            Reset(_title, _link == null ? null : BackToStandings);
             Label(message);
             Controls(showFilters);
         }
 
         private void Controls(bool showFilters)
         {
+            if (_link != null)
+            {
+                return;
+            }
             if (_providers.EnabledProviders.Count > 1)
             {
                 Footer(KEYS + ".Provider", ChooseProvider);
@@ -184,6 +282,13 @@ namespace YARG.Menu.MusicLibrary
             if (!showFilters || _client == null)
             {
                 return;
+            }
+            _accounts = _client.Provider.SupportsAccounts
+                ? LinkedPlayers(_address).ToArray()
+                : Array.Empty<(YargProfile, LeaderboardLink)>();
+            if (_accounts.Length > 0)
+            {
+                Footer(KEYS + ".MyRanks", ChooseAccount);
             }
             Footer(KEYS + ".Board", ChooseBoard);
             if (_solo.HasValue)
@@ -252,32 +357,34 @@ namespace YARG.Menu.MusicLibrary
 
         private void ShowPage()
         {
-            Reset(_title);
-            string heading = Instrument.Band.ToLocalizedName();
-            if (_solo is { } part)
-            {
-                heading = $"{LeaderboardBoards.PartName(part)}   ·   {part.Difficulty.ToLocalizedName()}";
-                if (_client.Provider.EnginePresets.Count > 1)
-                {
-                    heading += "   ·   " + (_preset ?? _client.Provider.EnginePresets[0]);
-                }
-            }
-            Label(heading);
+            Reset(_title, _link == null ? null : BackToStandings);
+            Label(_link == null ? BoardLabel(_solo, _preset) :
+                Localize.KeyFormat((KEYS, "RanksFor"), _link.Account.DisplayName));
             Controls(showFilters: true);
             if (_page.Entries.Count == 0)
             {
-                Label(Localize.Key(KEYS, "Empty"));
+                Label(Localize.Key(KEYS, _link == null ? "Empty" : "NoRanks"));
             }
             foreach (var entry in _page.Entries)
             {
-                var names = string.Join(", ", entry.Slots.Select(PlayerName));
-                var text = Choice(names, () => ShowDetails(entry));
+                string description = _link == null || entry.IsBand
+                    ? string.Join(", ", entry.Slots.Select(PlayerName))
+                    : BoardLabel(entry.Slots[0].Part, entry.EnginePreset);
+                if (_link != null && entry.IsBand)
+                {
+                    description = $"{Instrument.Band.ToLocalizedName()}   ·   {description}";
+                }
+                var text = Choice(description, () => ShowDetails(entry));
+                if (_link == null && _accounts.Any(a => entry.Includes(a.Link.Account)))
+                {
+                    text.fontStyle |= FontStyles.Bold;
+                }
                 text.alignment = TextAlignmentOptions.MidlineLeft;
                 Column(Object.Instantiate(text, text.transform.parent), 0.02f, 0.15f, $"#{entry.Rank}");
                 var score = Object.Instantiate(text, text.transform.parent);
                 score.alignment = TextAlignmentOptions.MidlineRight;
                 Column(score, 0.71f, 0.98f, Score(entry));
-                Column(text, 0.16f, 0.70f, names);
+                Column(text, 0.16f, 0.70f, description);
             }
             if (_cursors.Count > 1)
             {
@@ -295,6 +402,20 @@ namespace YARG.Menu.MusicLibrary
                     Load().Forget();
                 });
             }
+        }
+
+        private string BoardLabel(SoloBoard? board, string preset)
+        {
+            if (board is not { } part)
+            {
+                return Instrument.Band.ToLocalizedName();
+            }
+            string label = $"{LeaderboardBoards.PartName(part)}   ·   {part.Difficulty.ToLocalizedName()}";
+            if (_client.Provider.EnginePresets.Count > 1)
+            {
+                label += "   ·   " + (preset ?? _client.Provider.EnginePresets[0]);
+            }
+            return label;
         }
 
         private static string PlayerName(StandingSlot slot) => slot.IsGuest ? Localize.Key(KEYS, "Guest") : slot.DisplayName;
