@@ -257,6 +257,7 @@ namespace YARG.Settings
                 nameof(Settings.RB3EBroadcastIP),
 
             },
+            new LeaderboardTab(),
             new ToastHistoryTab("ToastHistory", icon: "History"),
             new IgnoredDevicesTab("IgnoredDevices"),
             new MetadataTab("Debug", icon: "Debug")

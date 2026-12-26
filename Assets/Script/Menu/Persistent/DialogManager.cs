@@ -33,6 +33,8 @@ namespace YARG.Menu.Persistent
         [SerializeField]
         private RenameDialog _renameDialog;
         [SerializeField]
+        private LeaderboardProviderDialog _leaderboardProviderDialog;
+        [SerializeField]
         private ConfirmDeleteDialog _confirmDeleteDialog;
         [SerializeField]
         private ColorPickerDialog _colorPickerDialog;
@@ -186,6 +188,15 @@ namespace YARG.Menu.Persistent
             dialog.ActivateInputField();
 
             return dialog;
+        }
+
+        public void ShowLeaderboardProviderDialog(Uri previous = null)
+        {
+            var dialog = ShowDialog(_leaderboardProviderDialog);
+            dialog.Initialize(previous);
+            dialog.ClearButtons();
+            dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.CancelButton, ClearDialog);
+            dialog.AddDialogButton("Menu.Common.Save", MenuData.Colors.ConfirmButton, dialog.Submit);
         }
 
         /// <summary>

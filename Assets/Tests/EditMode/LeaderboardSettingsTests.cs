@@ -12,94 +12,113 @@ namespace YARG.Tests.EditMode
         private static readonly Uri First = new("https://example.org/api/");
         private static readonly Uri Second = new("https://example.org/other/");
 
+        [TestCase("https://EXAMPLE.org:443/api", "https://example.org/api/")]
+        [TestCase("http://localhost:5080/boards/", "http://localhost:5080/boards/")]
+        [TestCase("example.org", null)]
+        [TestCase("http://example.org", null)]
+        [TestCase("https://user:pass@example.org", null)]
+        [TestCase("https://example.org/?key=value", null)]
+        [TestCase("https://example.org/#fragment", null)]
+        public void ProviderInputUsesTheSameDestinationRulesAsSavedSettings(string input, string expected)
+        {
+            Assert.AreEqual(expected, LeaderboardSettings.ParseAddress(input)?.AbsoluteUri);
+        }
+
         [Test]
-        public void SelectionIsExplicitAndDisablingKeepsProviders()
+        public void OfficialAndCustomProvidersCanBeEnabledIndependently()
         {
             var settings = new LeaderboardSettings(Official);
             settings.Add(First, "Community");
-            Assert.IsNull(settings.ActiveProvider);
-            settings.Select(Official);
+            Assert.IsEmpty(settings.EnabledProviders);
+            settings.SetEnabled(Official, true);
             settings.Add(Second, "Another");
-            Assert.AreEqual(Official, settings.ActiveProvider);
-            settings.Select(First);
+            settings.SetEnabled(First, true);
+            settings.SetEnabled(new Uri("https://EXAMPLE.org:443/api"), true);
+            CollectionAssert.AreEquivalent(new[] { Official, First }, settings.EnabledProviders);
+
+            settings.SetEnabled(Official, false);
+            settings.SetEnabled(Official, false);
             settings.Remove(Second);
-            Assert.AreEqual(First, settings.ActiveProvider);
-            settings.Select(null);
-            Assert.IsNull(settings.ActiveProvider);
+            CollectionAssert.AreEqual(new[] { First }, settings.EnabledProviders);
+            settings.SetEnabled(First, false);
+            Assert.IsEmpty(settings.EnabledProviders);
             Assert.AreEqual("Community", settings.CustomProviders[First]);
-            Assert.Throws<ArgumentException>(() => settings.Select(Second));
+            Assert.Throws<ArgumentException>(() => settings.SetEnabled(Second, true));
         }
 
         [Test]
         public void OfficialProviderCannotBeOverriddenOrRemoved()
         {
             var settings = new LeaderboardSettings(Official);
-            settings.Select(Official);
+            settings.SetEnabled(Official, true);
             Assert.Throws<ArgumentException>(() => settings.Add(new Uri("https://OFFICIAL.example.org:443"), "Other"));
             Assert.Throws<ArgumentException>(() => settings.Edit(Official, First, "New"));
             Assert.Throws<ArgumentException>(() => settings.Remove(Official));
-            Assert.AreEqual(Official, settings.ActiveProvider);
+            CollectionAssert.AreEqual(new[] { Official }, settings.EnabledProviders);
         }
 
         [Test]
-        public void RenamePreservesSelectionButChangingDestinationOrRemovingClearsIt()
+        public void OnlyTheChangedDestinationNeedsToBeEnabledAgain()
         {
-            var settings = new LeaderboardSettings();
+            var settings = new LeaderboardSettings(Official);
             var equivalent = new Uri("https://EXAMPLE.org:443/api");
             settings.Add(equivalent, "First");
-            settings.Select(equivalent);
+            settings.SetEnabled(Official, true);
+            settings.SetEnabled(equivalent, true);
             Assert.Throws<ArgumentException>(() => settings.Add(First, "Duplicate"));
             settings.Edit(First, equivalent, "  Renamed  ");
             Assert.AreEqual("Renamed", settings.CustomProviders[First]);
-            Assert.AreEqual(First, settings.ActiveProvider);
+            CollectionAssert.AreEquivalent(new[] { First, Official }, settings.EnabledProviders);
             settings.Edit(First, Second, "Renamed");
-            Assert.IsNull(settings.ActiveProvider);
+            CollectionAssert.AreEqual(new[] { Official }, settings.EnabledProviders);
             Assert.IsFalse(settings.CustomProviders.ContainsKey(First));
-            settings.Select(Second);
+            settings.SetEnabled(Second, true);
             settings.Remove(Second);
-            Assert.IsNull(settings.ActiveProvider);
+            CollectionAssert.AreEqual(new[] { Official }, settings.EnabledProviders);
         }
 
         [Test]
-        public void RejectedEditDoesNotLoseOrSwitchProvider()
+        public void RejectedEditLeavesEnabledProvidersAlone()
         {
             var settings = new LeaderboardSettings();
             settings.Add(First, "First");
             settings.Add(Second, "Second");
-            settings.Select(First);
+            settings.SetEnabled(First, true);
             Assert.Throws<ArgumentException>(() => settings.Edit(First, Second, "Replacement"));
             Assert.Throws<ArgumentException>(() => settings.Edit(First, new Uri("http://example.org"), "Other"));
             Assert.Throws<ArgumentException>(() => settings.Edit(First, First, " "));
             Assert.AreEqual("First", settings.CustomProviders[First]);
             Assert.AreEqual("Second", settings.CustomProviders[Second]);
-            Assert.AreEqual(First, settings.ActiveProvider);
+            CollectionAssert.AreEqual(new[] { First }, settings.EnabledProviders);
         }
 
         [Test]
-        public void SettingsFileRoundTripsSelectionAndLocalLabels()
+        public void SettingsFileRoundTripsMultipleEnabledProvidersAndLocalLabels()
         {
             WithSettingsFile((file, container, path) =>
             {
                 var providers = (LeaderboardSettings) GetMember(container, "Leaderboards");
                 providers.Add(First, "Café");
-                providers.Add(new Uri("http://127.0.0.1:5080/"), "Local");
-                providers.Select(First);
+                var local = new Uri("http://127.0.0.1:5080/");
+                providers.Add(local, "Local");
+                providers.SetEnabled(First, true);
+                providers.SetEnabled(local, true);
                 Call(file, "Save", container);
                 var restored = Call(file, "Load");
                 var saved = (LeaderboardSettings) GetMember(restored, "Leaderboards");
-                Assert.AreEqual(First, saved.ActiveProvider);
+                CollectionAssert.AreEquivalent(new[] { First, local }, saved.EnabledProviders);
                 Assert.AreEqual("Café", saved.CustomProviders[First]);
                 Assert.AreEqual(2, saved.CustomProviders.Count);
-                saved.Select(null);
+                saved.SetEnabled(First, false);
                 Call(file, "Save", restored);
-                var disabled = (LeaderboardSettings) GetMember(Call(file, "Load"), "Leaderboards");
-                Assert.IsNull(disabled.ActiveProvider);
-                Assert.AreEqual(2, disabled.CustomProviders.Count);
+                var updated = (LeaderboardSettings) GetMember(Call(file, "Load"), "Leaderboards");
+                CollectionAssert.AreEqual(new[] { local }, updated.EnabledProviders);
+                Assert.AreEqual(2, updated.CustomProviders.Count);
             });
         }
 
         [Test]
-        public void InvalidDestinationDoesNotResetGameSettingsOrSelectAnotherProvider()
+        public void LoadingIgnoresUnknownOrMalformedDestinationsAndKeepsValidOnes()
         {
             WithSettingsFile((file, container, path) =>
             {
@@ -107,7 +126,10 @@ namespace YARG.Tests.EditMode
                     ""ShowFlashingLightsDialog"":false,
                     ""Leaderboards"":{
                         ""OfficialProvider"":""https://spoof.example.org/"",
-                        ""ActiveProvider"":""https://missing.example.org/"",
+                        ""EnabledProviders"":[
+                            ""https://missing.example.org/"", ""https://spoof.example.org/"", null, {},
+                            ""https://example.org/api"", ""https://example.org/api/""
+                        ],
                         ""CustomProviders"":{
                             ""http://example.org/"":""Insecure"",
                             ""https://user:pass@example.org/"":""Credentials"",
@@ -120,7 +142,7 @@ namespace YARG.Tests.EditMode
                 var loaded = Call(file, "Load");
                 Assert.IsFalse((bool) GetMember(loaded, "ShowFlashingLightsDialog"));
                 var settings = (LeaderboardSettings) GetMember(loaded, "Leaderboards");
-                Assert.IsNull(settings.ActiveProvider);
+                CollectionAssert.AreEqual(new[] { First }, settings.EnabledProviders);
                 Assert.IsNull(settings.OfficialProvider);
                 Assert.AreEqual(1, settings.CustomProviders.Count);
                 Assert.AreEqual("Valid", settings.CustomProviders[First]);

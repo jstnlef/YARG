@@ -11,6 +11,15 @@ namespace YARG.Settings.Metadata
 {
     public abstract class Tab
     {
+        private static GameObject _buttonPrefab;
+        private static GameObject _textPrefab;
+
+        protected static GameObject ButtonRowPrefab => _buttonPrefab ??=
+            Addressables.LoadAssetAsync<GameObject>("SettingTab/Button").WaitForCompletion();
+
+        protected static GameObject TextRowPrefab => _textPrefab ??=
+            Addressables.LoadAssetAsync<GameObject>("SettingTab/Text").WaitForCompletion();
+
         public string Name { get; }
         public string Icon { get; }
 

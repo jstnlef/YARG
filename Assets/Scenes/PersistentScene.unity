@@ -223,6 +223,7 @@ MonoBehaviour:
   _listPrefab: {fileID: 6104937224666551306, guid: 85932d0ee89038a4f9371483105be7a0, type: 3}
   _listWithSettingsPrefab: {fileID: 5189717438775081047, guid: 46701725c7615444fabaaafa4ad05bb9, type: 3}
   _renameDialog: {fileID: 6875389962297087115, guid: c2acd5def9b51644bb085fb5583b855c, type: 3}
+  _leaderboardProviderDialog: {fileID: 6311867464308805190, guid: f1ddc153ecb6f408985cecf4d8a84dea, type: 3}
   _confirmDeleteDialog: {fileID: 2644037509781810562, guid: ebcec8920f1142d438ac08c589bd13e8, type: 3}
   _colorPickerDialog: {fileID: 6710161102796530923, guid: 5b1c5ee7b42f2b04bad86eaac460548a, type: 3}
   _fiveFretBindingDialog: {fileID: 8818966947784792005, guid: e8570a7fcb0d6564091be07f5d4e6123, type: 3}

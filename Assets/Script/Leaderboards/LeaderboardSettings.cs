@@ -6,31 +6,41 @@ using Newtonsoft.Json.Linq;
 
 namespace YARG.Leaderboards
 {
-    /// <summary>The configured URL, including its path prefix, identifies a provider. A null selection means offline.</summary>
+    /// <summary>The configured URL, including its path prefix, identifies a provider. Each destination is enabled independently.</summary>
     [JsonConverter(typeof(SettingsConverter))]
     public sealed class LeaderboardSettings
     {
         private readonly Dictionary<Uri, string> _custom = new();
+        private readonly List<Uri> _enabled = new();
 
         public IReadOnlyDictionary<Uri, string> CustomProviders { get; }
         public Uri OfficialProvider { get; }
-        public Uri ActiveProvider { get; private set; }
+        public ReadOnlyCollection<Uri> EnabledProviders { get; }
 
         // Only the game can designate the official destination.
         public LeaderboardSettings(Uri officialProvider = null)
         {
             OfficialProvider = officialProvider == null ? null : NormalizeAddress(officialProvider);
             CustomProviders = new ReadOnlyDictionary<Uri, string>(_custom);
+            EnabledProviders = _enabled.AsReadOnly();
         }
 
-        public void Select(Uri address)
+        public void SetEnabled(Uri address, bool enabled)
         {
-            var provider = address == null ? null : NormalizeAddress(address);
-            if (provider != null && !IsConfigured(provider))
+            var provider = NormalizeAddress(address);
+            if (!IsConfigured(provider))
             {
-                throw new ArgumentException("Select a configured provider.", nameof(address));
+                throw new ArgumentException("Expected a configured provider.", nameof(address));
             }
-            ActiveProvider = provider;
+
+            if (!enabled)
+            {
+                _enabled.Remove(provider);
+            }
+            else if (!_enabled.Contains(provider))
+            {
+                _enabled.Add(provider);
+            }
         }
 
         private bool IsConfigured(Uri address) => address == OfficialProvider || _custom.ContainsKey(address);
@@ -58,7 +68,7 @@ namespace YARG.Leaderboards
                 return;
             }
 
-            // Changing destinations requires an explicit selection, even when the label stays the same.
+            // Enabling a provider applies only to its original destination.
             Add(newAddress, name);
             Remove(previous);
         }
@@ -70,11 +80,11 @@ namespace YARG.Leaderboards
             {
                 throw new ArgumentException("Expected a saved custom provider.", nameof(address));
             }
-            if (ActiveProvider == provider)
-            {
-                ActiveProvider = null;
-            }
+            _enabled.Remove(provider);
         }
+
+        public static Uri ParseAddress(string text) =>
+            Uri.TryCreate(text, UriKind.Absolute, out var address) ? Normalize(address) : null;
 
         internal static Uri NormalizeAddress(Uri address) => Normalize(address) ??
             throw new ArgumentException("Expected an HTTPS provider base URL or a loopback development URL.", nameof(address));
@@ -94,7 +104,7 @@ namespace YARG.Leaderboards
         {
             public override void WriteJson(JsonWriter writer, LeaderboardSettings value, JsonSerializer serializer)
             {
-                serializer.Serialize(writer, new { value.ActiveProvider, value.CustomProviders });
+                serializer.Serialize(writer, new { value.EnabledProviders, value.CustomProviders });
             }
 
             public override LeaderboardSettings ReadJson(JsonReader reader, Type objectType, LeaderboardSettings existingValue,
@@ -102,13 +112,14 @@ namespace YARG.Leaderboards
             {
                 var settings = existingValue ?? new LeaderboardSettings();
                 settings._custom.Clear();
+                settings._enabled.Clear();
                 var data = JToken.Load(reader) as JObject;
-                // A bad destination must not reset unrelated settings or silently select a different provider.
+                // A bad destination must not reset unrelated settings or enable a different provider.
                 if (data?["CustomProviders"] is JObject providers)
                 {
                     foreach (var item in providers.Properties())
                     {
-                        var address = Parse(item.Name);
+                        var address = ParseAddress(item.Name);
                         if (address != null && !settings.IsConfigured(address) &&
                             item.Value is JValue { Value: string name } && !string.IsNullOrWhiteSpace(name))
                         {
@@ -116,13 +127,19 @@ namespace YARG.Leaderboards
                         }
                     }
                 }
-                var selected = Parse((data?["ActiveProvider"] as JValue)?.Value as string);
-                settings.ActiveProvider = selected != null && settings.IsConfigured(selected) ? selected : null;
+                if (data?["EnabledProviders"] is JArray enabled)
+                {
+                    foreach (var item in enabled)
+                    {
+                        var address = ParseAddress((item as JValue)?.Value as string);
+                        if (address != null && settings.IsConfigured(address))
+                        {
+                            settings.SetEnabled(address, true);
+                        }
+                    }
+                }
                 return settings;
             }
-
-            private static Uri Parse(string text) =>
-                Uri.TryCreate(text, UriKind.Absolute, out var address) ? Normalize(address) : null;
         }
     }
 }
