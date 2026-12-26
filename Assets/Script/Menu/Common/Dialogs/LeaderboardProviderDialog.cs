@@ -4,6 +4,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using YARG.Leaderboards;
 using YARG.Localization;
+using YARG.Menu.Data;
 using YARG.Menu.Persistent;
 using YARG.Menu.Settings;
 using YARG.Settings;
@@ -128,7 +129,7 @@ namespace YARG.Menu.Dialogs
                 _address.ActivateInputField();
                 return;
             }
-            if (address != _previous && (address == providers.OfficialProvider || providers.CustomProviders.ContainsKey(address)))
+            if (address != _previous && providers.IsConfigured(address))
             {
                 _error.text = Localize.Key(KEYS, "Duplicate");
                 _address.ActivateInputField();
@@ -136,16 +137,62 @@ namespace YARG.Menu.Dialogs
             }
 
             string name = string.IsNullOrWhiteSpace(_providerName.text) ? address.Host : _providerName.text;
-            if (_previous == null)
+            var previous = _previous;
+            DialogManager.Instance.ClearDialog();
+            if (previous == null)
             {
                 providers.Add(address, name);
+                SettingsMenu.Instance.RefreshSettingsKeepPosition();
+                return;
             }
-            else
+            ChangeProvider(previous, address, name);
+        }
+
+        public static void ConfirmRemove(Uri address) => ChangeProvider(address, null, null);
+
+        private static void ChangeProvider(Uri previous, Uri replacement, string name)
+        {
+            var providers = SettingsManager.Settings.Leaderboards;
+            bool removing = replacement == null;
+            int count = providers.LinkedProfileCount(previous);
+            if (!removing && (previous == replacement || count == 0))
             {
-                providers.Edit(_previous, address, name);
+                providers.Edit(previous, replacement, name);
+                SettingsMenu.Instance.RefreshSettingsKeepPosition();
+                return;
             }
-            DialogManager.Instance.ClearDialog();
-            SettingsMenu.Instance.RefreshSettingsKeepPosition();
+
+            string message = $"{providers.CustomProviders[previous]}\n{previous.AbsoluteUri}";
+            if (!removing)
+            {
+                message += $"\n→ {replacement.AbsoluteUri}";
+            }
+            if (count > 0)
+            {
+                string warning = count == 1 ? Localize.Key(KEYS, "UnlinkOne") :
+                    Localize.KeyFormat((KEYS, "UnlinkMany"), count);
+                message += $"\n\n{warning}\n{Localize.Key(KEYS, "SessionWarning")}";
+            }
+
+            var dialogs = DialogManager.Instance;
+            var dialog = dialogs.ShowMessage(Localize.Key(KEYS, removing ? "ConfirmRemove" : "ConfirmChange"), message);
+            dialog.Message.richText = false;
+            dialog.ClearButtons();
+            dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.BrightButton, dialogs.ClearDialog);
+            dialog.AddDialogButton(removing ? KEYS + ".Remove" : "Menu.Common.Save", MenuData.Colors.CancelButton, () =>
+            {
+                if (removing)
+                {
+                    providers.Remove(previous);
+                }
+                else
+                {
+                    providers.Edit(previous, replacement, name);
+                }
+                SettingsManager.SaveSettings();
+                dialogs.ClearDialog();
+                SettingsMenu.Instance.RefreshSettingsKeepPosition();
+            });
         }
     }
 }

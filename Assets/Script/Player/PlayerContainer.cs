@@ -73,6 +73,12 @@ namespace YARG.Player
             }
 
             SaveUnloadedProfiles();
+            // A duplicate record can remain set aside after another copy has loaded.
+            if (record.ProfileId is Guid id && !_profilesById.ContainsKey(id) &&
+                !_unloadedProfiles.Any(other => other.ProfileId == id))
+            {
+                RemoveLeaderboardLinks(id);
+            }
             return true;
         }
 
@@ -134,11 +140,19 @@ namespace YARG.Player
 
             _profiles.Remove(profile);
             _profilesById.Remove(profile.Id);
-            SettingsManager.Settings?.Leaderboards.RemoveProfile(profile.Id);
+            RemoveLeaderboardLinks(profile.Id);
             BindingsContainer.ForgetDeviceInfoForProfile(profile);
             RemoveAvatar(profile);
             ActiveProfilesChanged();
             return true;
+        }
+
+        private static void RemoveLeaderboardLinks(Guid id)
+        {
+            if (SettingsManager.Settings?.Leaderboards.RemoveProfile(id) == true)
+            {
+                SettingsManager.SaveSettings();
+            }
         }
 
         public static YargProfile GetProfileById(Guid id)
@@ -492,6 +506,11 @@ namespace YARG.Player
 
             /// <summary>The original profile record, preserved verbatim.</summary>
             public JToken Record;
+
+            [JsonIgnore]
+            public Guid? ProfileId => Record is JObject obj &&
+                obj.GetValue(nameof(YargProfile.Id), StringComparison.OrdinalIgnoreCase) is JValue value &&
+                Guid.TryParse(value.ToString(), out var id) ? id : null;
         }
 
         /// <summary>

@@ -1,10 +1,12 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using YARG.Core.Game;
 using YARG.Leaderboards;
 using static YARG.Tests.EditMode.ProductionObjects;
 
@@ -156,16 +158,27 @@ namespace YARG.Tests.EditMode
         private sealed class Tokens : ITokenStore
         {
             private readonly Dictionary<string, string> _tokens = new();
+            public int Count => _tokens.Count;
             public bool Available = true;
-            public Task<bool> WriteAsync(string key, string token) => Task.FromResult(Available && _tokens.TryAdd(key, token));
-            public Task<string> ReadAsync(string key) => Task.FromResult(_tokens.TryGetValue(key, out string value) ? value : null);
+            public Action OnWrite;
+
+            public Task<bool> WriteAsync(string key, string token)
+            {
+                bool written = Available && _tokens.TryAdd(key, token);
+                OnWrite?.Invoke();
+                return Task.FromResult(written);
+            }
+
+            public Task<string> ReadAsync(string key) =>
+                Task.FromResult(Available && _tokens.TryGetValue(key, out string value) ? value : null);
             public Task DeleteAsync(string key) => Task.FromResult(_tokens.Remove(key));
         }
 
-        private static LeaderboardSession Session(Uri provider, string id, string token = "test-secret")
+        private static LeaderboardSession Session(Uri provider, string id, string token = "test-secret",
+            string displayName = "Alice")
         {
             var account = ProviderResponse<PlayerAccount>.Parse(HttpStatusCode.OK,
-                "{\"success\":true,\"data\":{\"accountId\":\"" + id + "\",\"displayName\":\"Alice\"}}");
+                "{\"success\":true,\"data\":{\"accountId\":\"" + id + "\",\"displayName\":\"" + displayName + "\"}}");
             return new LeaderboardSession(provider, account, DateTimeOffset.UtcNow.AddDays(1), token);
         }
 
@@ -187,6 +200,110 @@ namespace YARG.Tests.EditMode
                 saved.Tokens = settings.Tokens;
             });
             return saved;
+        }
+
+        [Test]
+        public async Task DateLikeNamesAndAccountIdsRemainExactAcrossRestarts()
+        {
+            const string name = "2026-01-02T03:04:05Z";
+            const string accountId = "2026-01-02T03:04:05.123+03:00";
+            var id = Guid.NewGuid();
+            var settings = new LeaderboardSettings { Tokens = new Tokens() };
+            settings.Add(First, name);
+            await settings.LinkAsync(id, Session(First, accountId, displayName: name));
+            settings = Reload(settings);
+            Assert.AreEqual(name, settings.CustomProviders[First]);
+            var link = settings.FindLink(First, id);
+            Assert.AreEqual(accountId, link.Account.AccountId);
+            Assert.AreEqual(name, link.Account.DisplayName);
+            Assert.AreEqual("test-secret", (await settings.GetSessionAsync(link)).Token);
+        }
+
+        [Test]
+        public async Task LockedStoreRequiresSignInUntilTheCredentialIsAvailableAgain()
+        {
+            var store = new Tokens();
+            var settings = new LeaderboardSettings { Tokens = store };
+            var id = Guid.NewGuid();
+            settings.Add(First, "One");
+            await settings.LinkAsync(id, Session(First, "1"));
+            settings = Reload(settings);
+            var link = settings.FindLink(First, id);
+            store.Available = false;
+            Assert.IsNull(await settings.GetSessionAsync(link));
+            Assert.IsTrue(link.RequiresSignIn);
+            Assert.IsTrue(link.IsSessionSaved);
+            store.Available = true;
+            Assert.AreEqual("test-secret", (await settings.GetSessionAsync(link)).Token);
+            Assert.IsFalse(link.RequiresSignIn);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task DeletingAnUnloadedRecordRespectsALoadedProfileWithTheSameId(bool duplicate)
+        {
+            var store = new Tokens();
+            var settings = new LeaderboardSettings { Tokens = store };
+            var id = Guid.NewGuid();
+            settings.Add(First, "One");
+            await settings.LinkAsync(id, Session(First, "1"));
+
+            WithSettingsFile((file, container, path) =>
+            {
+                SetMember(container, "Leaderboards", settings);
+                var players = Find("YARG.Player.PlayerContainer");
+                var loaded = (IDictionary) GetMember(players, "_profilesById");
+                var unloaded = (IList) GetMember(players, "_unloadedProfiles");
+                var record = Activator.CreateInstance(Find("YARG.Player.PlayerContainer+UnloadedProfile"));
+                SetMember(record, "Record", Call(Find("Newtonsoft.Json.Linq.JObject"), "Parse", $"{{\"Id\":\"{id}\"}}"));
+                Directory.CreateDirectory((string) GetMember(players, "ProfilesDirectory"));
+                try
+                {
+                    if (duplicate)
+                    {
+                        loaded.Add(id, new YargProfile(id));
+                    }
+                    unloaded.Add(record);
+                    Assert.IsTrue((bool) Call(players, "DeleteUnloadedProfile", record));
+                    Assert.AreEqual(duplicate, settings.FindLink(First, id) != null);
+                    Assert.AreEqual(duplicate ? 1 : 0, store.Count);
+                }
+                finally
+                {
+                    loaded.Remove(id);
+                    unloaded.Remove(record);
+                }
+            });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task MovingOrRemovingAProviderDeletesOnlyItsCredentials(bool move)
+        {
+            var store = new Tokens();
+            var settings = new LeaderboardSettings { Tokens = store };
+            settings.Add(First, "One");
+            settings.Add(Second, "Two");
+            var alice = Guid.NewGuid();
+            await settings.LinkAsync(alice, Session(First, "1"));
+            await settings.LinkAsync(Guid.NewGuid(), Session(First, "1", "another-session"));
+            await settings.LinkAsync(alice, Session(Second, "2"));
+            settings.Edit(First, First, "Renamed");
+            Assert.AreEqual(2, settings.LinkedProfileCount(First));
+            Assert.AreEqual(3, store.Count);
+            if (move)
+            {
+                settings.Edit(First, Official, "Moved");
+            }
+            else
+            {
+                settings.Remove(First);
+            }
+            Assert.AreEqual(0, settings.LinkedProfileCount(First));
+            Assert.AreEqual(1, settings.LinkedProfileCount(Second));
+            Assert.AreEqual(1, store.Count);
+            settings = Reload(settings);
+            Assert.IsNotNull(await settings.GetSessionAsync(settings.FindLink(Second, alice)));
         }
 
         [Test]
@@ -256,6 +373,24 @@ namespace YARG.Tests.EditMode
             Assert.AreSame(link, settings.FindLink(First, id));
             settings.Unlink(link);
             Assert.AreEqual("2", (await settings.LinkAsync(id, Session(First, "2"))).Account.AccountId);
+        }
+
+        [Test]
+        public async Task CancellingDuringCredentialStorageRemovesOnlyTheNewToken()
+        {
+            var store = new Tokens();
+            var settings = new LeaderboardSettings { Tokens = store };
+            var id = Guid.NewGuid();
+            settings.Add(First, "One");
+            var original = await settings.LinkAsync(id, Session(First, "1"));
+            using var cancellation = new CancellationTokenSource();
+            store.OnWrite = cancellation.Cancel;
+            Assert.CatchAsync<OperationCanceledException>(() =>
+                settings.LinkAsync(id, Session(First, "1", "replacement"), cancellation.Token));
+            Assert.AreSame(original, settings.FindLink(First, id));
+            Assert.AreEqual(1, store.Count);
+            settings = Reload(settings);
+            Assert.AreEqual("test-secret", (await settings.GetSessionAsync(settings.FindLink(First, id))).Token);
         }
 
         [Test]

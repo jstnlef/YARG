@@ -4,6 +4,7 @@ using System.Threading;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
 using YARG.Core.Game;
+using YARG.Core.Logging;
 using YARG.Leaderboards;
 using YARG.Localization;
 using YARG.Menu.Data;
@@ -209,33 +210,35 @@ namespace YARG.Menu.Dialogs
 
         private static async UniTask SignInForm(LeaderboardClient client, YargProfile profile, LeaderboardLink previous)
         {
+            int pending = 0;
             LeaderboardProviderDialog form = null;
             form = Dialogs.ShowLeaderboardSignIn(profile.Name, client.BaseAddress,
                 previous == null && client.Provider.SupportsAccountRegistration,
                 (username, password, register) => Submit(username, password, register).Forget());
-            await form.WaitUntilClosed();
+            // Keep the client alive until any unclaimed sessions have been revoked.
+            await UniTask.WaitUntil(() => !form.IsOpen && pending == 0);
 
             async UniTask Submit(string username, string password, bool register)
             {
                 var token = form.destroyCancellationToken;
+                LeaderboardSession unclaimed = null;
+                pending++;
                 try
                 {
-                    var session = await client.SignInAsync(username, password, register, token);
+                    // Once submitted, let login finish even if the form closes so we can revoke its token.
+                    unclaimed = await client.SignInAsync(username, password, register);
                     if (!form.IsOpen)
                     {
                         return;
                     }
-                    if (previous != null && previous.Account.AccountId != session.Account.AccountId)
+                    if (previous != null && previous.Account.AccountId != unclaimed.Account.AccountId)
                     {
-                        await client.LogoutAsync(session, token);
-                        if (form.IsOpen)
-                        {
-                            form.ShowError(Localize.Key(KEYS, "DifferentAccount"));
-                        }
+                        form.ShowError(Localize.Key(KEYS, "DifferentAccount"));
                         return;
                     }
 
-                    var link = await Providers.LinkAsync(profile.Id, session, token);
+                    var link = await Providers.LinkAsync(profile.Id, unclaimed, token);
+                    unclaimed = null;
                     SettingsManager.SaveSettings();
                     if (form.IsOpen)
                     {
@@ -252,12 +255,34 @@ namespace YARG.Menu.Dialogs
                 catch (OperationCanceledException) when (!form.IsOpen)
                 {
                 }
-                catch (Exception e) when (Localize.LeaderboardError(e) is string message)
+                catch (Exception e)
                 {
+                    string message = Localize.LeaderboardError(e);
+                    if (message == null)
+                    {
+                        YargLogger.LogError($"Leaderboard sign-in failed ({e.GetType().Name}).");
+                        message = Localize.Key(KEYS, "SignInFailed");
+                    }
                     if (form.IsOpen)
                     {
                         form.ShowError(message);
                     }
+                }
+                finally
+                {
+                    if (unclaimed != null)
+                    {
+                        try
+                        {
+                            await client.LogoutAsync(unclaimed);
+                        }
+                        catch (Exception e)
+                        {
+                            // A failed cleanup must not replace the sign-in error or interrupt a retry.
+                            YargLogger.LogWarning($"Could not revoke an unused leaderboard session ({e.GetType().Name}).");
+                        }
+                    }
+                    pending--;
                 }
             }
         }

@@ -48,7 +48,17 @@ namespace YARG.Leaderboards
             }
         }
 
-        private bool IsConfigured(Uri address) => address == OfficialProvider || _custom.ContainsKey(address);
+        public bool IsConfigured(Uri address)
+        {
+            var provider = Normalize(address);
+            return provider != null && (provider == OfficialProvider || _custom.ContainsKey(provider));
+        }
+
+        public int LinkedProfileCount(Uri address)
+        {
+            var provider = NormalizeAddress(address);
+            return _links.Count(link => link.Provider == provider);
+        }
 
         public void Add(Uri address, string name)
         {
@@ -139,12 +149,14 @@ namespace YARG.Leaderboards
             }
         }
 
-        public void RemoveProfile(Guid profileId)
+        public bool RemoveProfile(Guid profileId)
         {
-            foreach (var link in _links.Where(l => l.ProfileId == profileId).ToArray())
+            var links = _links.Where(l => l.ProfileId == profileId).ToArray();
+            foreach (var link in links)
             {
                 Unlink(link);
             }
+            return links.Length != 0;
         }
 
         public static Uri ParseAddress(string text) =>
@@ -178,7 +190,19 @@ namespace YARG.Leaderboards
                 settings._custom.Clear();
                 settings._enabled.Clear();
                 settings._links.Clear();
-                var data = JToken.Load(reader) as JObject;
+                // Standalone readers may still use Json.NET's default ISO date inference.
+                var dateHandling = reader.DateParseHandling;
+                JObject data;
+                try
+                {
+                    reader.DateParseHandling = DateParseHandling.None;
+                    data = JToken.Load(reader) as JObject;
+                }
+                finally
+                {
+                    reader.DateParseHandling = dateHandling;
+                }
+
                 // A bad destination must not reset unrelated settings or enable a different provider.
                 if (data?["CustomProviders"] is JObject providers)
                 {

@@ -5,7 +5,6 @@ using TMPro;
 using UnityEngine;
 using YARG.Leaderboards;
 using YARG.Localization;
-using YARG.Menu.Data;
 using YARG.Menu.Dialogs;
 using YARG.Menu.Navigation;
 using YARG.Menu.Persistent;
@@ -61,7 +60,7 @@ namespace YARG.Settings.Metadata
                 if (address != Providers.OfficialProvider)
                 {
                     buttons.Add(new Button("Edit", () => DialogManager.Instance.ShowLeaderboardProviderDialog(address)));
-                    buttons.Add(new Button("Remove", () => ConfirmRemove(address)));
+                    buttons.Add(new Button("Remove", () => LeaderboardProviderDialog.ConfirmRemove(address)));
                 }
                 AddButtons(buttons);
             }
@@ -82,22 +81,6 @@ namespace YARG.Settings.Metadata
                 row.SetCustomButtons(buttons, localize: true, localizationKey: KEYS);
                 navGroup.AddNavigatable(row);
             }
-        }
-
-        private static void ConfirmRemove(Uri address)
-        {
-            var dialogs = DialogManager.Instance;
-            var dialog = dialogs.ShowMessage(Localize.Key(KEYS, "ConfirmRemove"),
-                $"{Providers.CustomProviders[address]}\n{address.AbsoluteUri}");
-            dialog.Message.richText = false;
-            dialog.ClearButtons();
-            dialog.AddDialogButton("Menu.Common.Cancel", MenuData.Colors.BrightButton, dialogs.ClearDialog);
-            dialog.AddDialogButton(KEYS + ".Remove", MenuData.Colors.CancelButton, () =>
-            {
-                Providers.Remove(address);
-                dialogs.ClearDialog();
-                SettingsMenu.Instance.RefreshSettingsKeepPosition();
-            });
         }
 
         private static async UniTask TestConnection(Uri address)

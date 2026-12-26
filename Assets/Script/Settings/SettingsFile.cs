@@ -26,6 +26,8 @@ namespace YARG.Settings
 
         private static readonly JsonSerializerSettings JsonSettings = new()
         {
+            // Provider names and account IDs can be ISO-formatted strings.
+            DateParseHandling = DateParseHandling.None,
             Formatting = Formatting.Indented,
             Converters = new List<JsonConverter>
             {
@@ -64,10 +66,10 @@ namespace YARG.Settings
             bool fullyLoaded = false;
             try
             {
-                var json = JObject.Parse(File.ReadAllText(FilePath));
+                var json = JsonConvert.DeserializeObject<JObject>(File.ReadAllText(FilePath), JsonSettings)
+                    ?? throw new JsonSerializationException("Expected a settings object.");
                 fullyLoaded = SettingsMigration.TryMigrate(json);
-                settings = JsonConvert.DeserializeObject<SettingsManager.SettingContainer>(
-                    json.ToString(Formatting.None), JsonSettings);
+                settings = json.ToObject<SettingsManager.SettingContainer>(JsonSerializer.Create(JsonSettings));
             }
             catch (Exception e)
             {
@@ -86,7 +88,7 @@ namespace YARG.Settings
                 return;
             }
 
-            var json = JObject.Parse(JsonConvert.SerializeObject(settings, JsonSettings));
+            var json = JObject.FromObject(settings, JsonSerializer.Create(JsonSettings));
             SettingsMigration.SetCurrentSchemaVersion(json);
             AtomicDataFile.TryWrite(
                 path: FilePath,

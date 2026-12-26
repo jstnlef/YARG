@@ -18,8 +18,11 @@ namespace YARG.Leaderboards
         [JsonRequired] private Guid SessionId { get; set; }
 
         private LeaderboardSession _session;
+        private bool _credentialUnavailable;
+
         public bool IsSessionSaved => SessionId != Guid.Empty;
-        public bool RequiresSignIn => ExpiresAt <= DateTimeOffset.UtcNow || (_session == null && !IsSessionSaved);
+        public bool RequiresSignIn => ExpiresAt <= DateTimeOffset.UtcNow || (_session == null &&
+            (!IsSessionSaved || _credentialUnavailable));
 
         internal bool IsValid => ProfileId != Guid.Empty && Provider.IsAbsoluteUri &&
             LeaderboardSettings.ParseAddress(Provider.AbsoluteUri) == Provider && Account.IsValid;
@@ -64,7 +67,14 @@ namespace YARG.Leaderboards
             if (_session == null && IsSessionSaved)
             {
                 var token = await store.ReadAsync(Key(id));
-                if (token != null && id == SessionId)
+                if (id != SessionId)
+                {
+                    return null;
+                }
+
+                // A locked store can become available again. Keep the handle and retry on the next request.
+                _credentialUnavailable = token == null;
+                if (token != null)
                 {
                     try
                     {
