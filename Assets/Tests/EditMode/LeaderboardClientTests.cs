@@ -21,7 +21,7 @@ namespace YARG.Tests.EditMode
     public class LeaderboardClientTests
     {
         private const string HASH = "8fb221dbbe1f3206663e695520ed1b988e0e2a89";
-        private static readonly HashWrapper Song = HashWrapper.FromString(HASH);
+        internal static readonly HashWrapper Song = HashWrapper.FromString(HASH);
         private static readonly Uri Address = new("https://example.org/yarg/api");
         private static readonly SoloBoard Guitar = new(GameMode.FiveFretGuitar, Instrument.FiveFretGuitar, Difficulty.Expert);
         private const string INFO = @"{
@@ -40,7 +40,7 @@ namespace YARG.Tests.EditMode
             'difficulty':'Expert','account':null}";
         private const string SOLO = "{'entryId':'1','songHash':'" + HASH + "','rank':1,'score':120,'slots':[" + PLAYER + "]}";
 
-        private sealed class Handler : HttpMessageHandler
+        internal sealed class Handler : HttpMessageHandler
         {
             public readonly Queue<(string Path, string Bearer, string Json)> Posts = new();
             public readonly List<Uri> Requests = new();
@@ -121,12 +121,12 @@ namespace YARG.Tests.EditMode
             new(client.BaseAddress, ProviderResponse<PlayerAccount>.Parse(HttpStatusCode.OK,
                 "{'success':true,'data':" + ACCOUNT + "}"), DateTimeOffset.UtcNow.AddHours(1), "test-token");
 
-        private static readonly string Uploads = Accounts.Replace("'supportsReplayUpload':false", "'supportsReplayUpload':true");
-        private const string ALLOWED = "{'songEligible':true,'submissionAllowed':true,'sourceFamily':null,'reasonCode':null}";
-        private const string REJECTED = "{'slot':null,'outcome':'rejected','reasons':['provider_rule']}";
+        internal static readonly string Uploads = Accounts.Replace("'supportsReplayUpload':false", "'supportsReplayUpload':true");
+        internal const string ALLOWED = "{'songEligible':true,'submissionAllowed':true,'sourceFamily':null,'reasonCode':null}";
+        internal const string REJECTED = "{'slot':null,'outcome':'rejected','reasons':['provider_rule']}";
         private const string CREDIT = "{'slot':1,'outcome':'credited','personalBest':false,'standing':" + SOLO + "}";
 
-        private static string Receipt(string results) =>
+        internal static string Receipt(string results) =>
             $"{{'submissionId':'s1','songHash':'{HASH}','results':[{results}]}}";
 
         private static ReplaySubmission Attempt(params string[] accounts) =>

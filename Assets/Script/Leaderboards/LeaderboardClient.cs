@@ -202,6 +202,8 @@ namespace YARG.Leaderboards
                 throw new SubmissionUnavailableException(status);
             }
 
+            // Sharing may have been revoked while the eligibility check was in flight.
+            cancellationToken.ThrowIfCancellationRequested();
             // Verification alone can take up to 30 seconds in the pilot.
             var receipt = await SendAsync<SubmissionReceipt>(request, TimeSpan.FromSeconds(60), cancellationToken)
                 .ConfigureAwait(false);

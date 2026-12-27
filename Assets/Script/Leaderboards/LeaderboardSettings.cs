@@ -120,8 +120,9 @@ namespace YARG.Leaderboards
                 var mode = GetSubmissionMode(provider, profiles);
                 if (mode != SubmissionMode.Off)
                 {
-                    targets.Add(new SubmissionTarget(provider, mode, profiles.Select(id =>
-                        FindLink(provider, id)?.Account.AccountId).ToArray()));
+                    var links = profiles.Select(id => FindLink(provider, id)).ToArray();
+                    targets.Add(new SubmissionTarget(provider, mode, links.Select(l => l?.Account.AccountId).ToArray(),
+                        links.Select(l => l?.ConsentId).ToArray()));
                 }
             }
             return targets;
@@ -181,7 +182,7 @@ namespace YARG.Leaderboards
             if (previous != null)
             {
                 // Renewing the same account preserves the latest choice, even if it changed during sign-in.
-                link.Submissions = previous.Submissions;
+                link.RenewConsent(previous);
                 Unlink(previous);
             }
             _links.Add(link);

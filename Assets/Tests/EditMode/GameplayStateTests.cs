@@ -213,15 +213,21 @@ namespace YARG.Tests.EditMode
                     settings.FindLink(address, profiles[1].Id).Submissions = SubmissionMode.Off;
                 }
 
-                var result = Call(manager, "CompleteSubmissions", scenario == "save failed" ? null : replay, "test");
-                Assert.IsNull(Call(manager, "CompleteSubmissions", replay, "test"));
+                var approved = new List<ReplaySubmission>();
+                Func<IReadOnlyList<Guid>, SubmissionTarget, ReplaySubmission, Task> enqueue = (ids, target, attempt) =>
+                {
+                    approved.Add(attempt);
+                    return Task.CompletedTask;
+                };
+                var result = Call(manager, "CompleteSubmissions", scenario == "save failed" ? null : replay, "test", enqueue);
+                Assert.IsNull(Call(manager, "CompleteSubmissions", replay, "test", enqueue));
                 if (scenario != "live" && !ask)
                 {
+                    Assert.IsEmpty(approved);
                     Assert.IsNull(result);
                     return;
                 }
                 CollectionAssert.AreEqual(profiles.Take(2).Select(p => p.Id), (IEnumerable) GetMember(result, "ProfileIds"));
-                var approved = (IReadOnlyList<ReplaySubmission>) GetMember(result, "Submissions");
                 var submission = approved.Single();
                 Assert.AreEqual(address, submission.Provider);
                 if (ask)
@@ -246,8 +252,8 @@ namespace YARG.Tests.EditMode
                     }
                 }
                 CollectionAssert.AreEqual(new[] { "p0", "p1" }, submission.AccountIds);
-                CollectionAssert.AreEqual(original, (byte[]) GetMember(submission, "_scoringChart"));
-                CollectionAssert.AreEqual(bytes, (byte[]) GetMember(submission, "_replay"));
+                CollectionAssert.AreEqual(original, submission.ScoringChart);
+                CollectionAssert.AreEqual(bytes, submission.Replay);
             }
             finally
             {

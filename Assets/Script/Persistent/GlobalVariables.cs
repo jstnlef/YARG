@@ -10,6 +10,7 @@ using YARG.Helpers;
 using YARG.Input;
 using YARG.Input.Bindings;
 using YARG.Integration;
+using YARG.Leaderboards;
 using YARG.Localization;
 using YARG.Menu.Navigation;
 using YARG.Player;
@@ -35,6 +36,7 @@ namespace YARG
     public class GlobalVariables : MonoSingleton<GlobalVariables>
     {
         public List<YargPlayer> Players { get; private set; }
+        public SubmissionQueue Submissions { get; private set; }
 
         public static bool OfflineMode    { get; private set; }
         public static bool VerboseReplays { get; private set; }
@@ -105,6 +107,12 @@ namespace YARG
         private void Start()
         {
             SettingsManager.LoadSettings();
+            Submissions = new SubmissionQueue(System.IO.Path.Combine(PathHelper.PersistentDataPath, "leaderboard-queue"),
+                SettingsManager.Settings.Leaderboards);
+            if (!OfflineMode)
+            {
+                _ = Submissions.RunAsync(destroyCancellationToken);
+            }
             InputManager.Initialize();
 
             LoadScene(SceneIndex.Menu);

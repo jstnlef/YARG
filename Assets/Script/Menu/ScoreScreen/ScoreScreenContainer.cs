@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using YARG.Core.Engine;
 using YARG.Core.Replays;
 using YARG.Leaderboards;
@@ -21,24 +22,23 @@ namespace YARG.Menu.ScoreScreen
     public sealed class LeaderboardPerformance
     {
         public IReadOnlyList<Guid> ProfileIds { get; }
-        public IReadOnlyList<ReplaySubmission> Submissions { get; }
-
-        private readonly List<ReplaySubmission> _approved = new();
+        private readonly Func<IReadOnlyList<Guid>, SubmissionTarget, ReplaySubmission, Task> _enqueue;
         private readonly Queue<(SubmissionTarget Target, ReplaySubmission Submission)> _pending = new();
 
         internal Uri NextProvider => _pending.Count > 0 ? _pending.Peek().Target.Provider : null;
 
-        public LeaderboardPerformance(Guid[] profiles)
+        internal LeaderboardPerformance(Guid[] profiles,
+            Func<IReadOnlyList<Guid>, SubmissionTarget, ReplaySubmission, Task> enqueue)
         {
             ProfileIds = Array.AsReadOnly(profiles);
-            Submissions = _approved.AsReadOnly();
+            _enqueue = enqueue;
         }
 
         internal void Add(SubmissionTarget target, ReplaySubmission submission)
         {
             if (target.Mode == SubmissionMode.Automatic)
             {
-                _approved.Add(submission);
+                _ = _enqueue(ProfileIds, target, submission);
             }
             else if (target.Mode == SubmissionMode.Ask)
             {
@@ -56,7 +56,7 @@ namespace YARG.Menu.ScoreScreen
             var (target, submission) = _pending.Dequeue();
             if (accepted && target.IsCurrent(settings, ProfileIds))
             {
-                _approved.Add(submission);
+                _ = _enqueue(ProfileIds, target, submission);
             }
         }
 

@@ -761,7 +761,8 @@ namespace YARG.Gameplay
                     .Average(),
 
                 ReplayInfo = replayInfo,
-                LeaderboardPerformance = CompleteSubmissions(replayInfo, GlobalVariables.Instance.CurrentVersion),
+                LeaderboardPerformance = CompleteSubmissions(replayInfo, GlobalVariables.Instance.CurrentVersion,
+                    GlobalVariables.Instance.Submissions.EnqueueAsync),
             };
 
             RecordScores(replayInfo);

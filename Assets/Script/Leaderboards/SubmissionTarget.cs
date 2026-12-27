@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 
 namespace YARG.Leaderboards
 {
@@ -10,22 +11,29 @@ namespace YARG.Leaderboards
         public SubmissionMode Mode { get; }
         public IReadOnlyList<string> AccountIds { get; }
 
-        internal SubmissionTarget(Uri provider, SubmissionMode mode, string[] accounts)
+        [JsonProperty] internal IReadOnlyList<Guid?> ConsentIds { get; }
+
+        [JsonConstructor]
+        internal SubmissionTarget(Uri provider, SubmissionMode mode, string[] accountIds, Guid?[] consentIds)
         {
-            Provider = provider;
+            Provider = LeaderboardSettings.NormalizeAddress(provider);
             Mode = mode;
-            AccountIds = Array.AsReadOnly(accounts);
+            AccountIds = Array.AsReadOnly(accountIds);
+            ConsentIds = Array.AsReadOnly(consentIds);
         }
 
         public bool IsCurrent(LeaderboardSettings settings, IReadOnlyList<Guid> profiles)
         {
-            if (profiles.Count != AccountIds.Count || settings.GetSubmissionMode(Provider, profiles) != Mode)
+            if (Mode is not (SubmissionMode.Ask or SubmissionMode.Automatic) ||
+                profiles.Count != AccountIds.Count || profiles.Count != ConsentIds.Count ||
+                settings.GetSubmissionMode(Provider, profiles) != Mode)
             {
                 return false;
             }
             for (int i = 0; i < profiles.Count; i++)
             {
-                if (settings.FindLink(Provider, profiles[i])?.Account.AccountId != AccountIds[i])
+                var link = settings.FindLink(Provider, profiles[i]);
+                if (link?.Account.AccountId != AccountIds[i] || link?.ConsentId != ConsentIds[i])
                 {
                     return false;
                 }

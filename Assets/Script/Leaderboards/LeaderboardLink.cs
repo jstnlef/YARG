@@ -24,14 +24,37 @@ namespace YARG.Leaderboards
         [JsonRequired] public DateTimeOffset ExpiresAt { get; private set; }
         [JsonRequired] private Guid SessionId { get; set; }
 
-        public SubmissionMode Submissions { get; set; }
+        // Turning sharing off and back on must not revive a previously queued performance.
+        [JsonProperty] internal Guid ConsentId { get; private set; } = Guid.NewGuid();
+        internal event Action Changed;
+
+        private SubmissionMode _submissions;
+        public SubmissionMode Submissions
+        {
+            get => _submissions;
+            set
+            {
+                if (_submissions != value)
+                {
+                    _submissions = value;
+                    ConsentId = Guid.NewGuid();
+                    Changed?.Invoke();
+                }
+            }
+        }
+
+        internal void RenewConsent(LeaderboardLink previous)
+        {
+            _submissions = previous.Submissions;
+            ConsentId = previous.ConsentId;
+        }
 
         // Only an explicit named choice grants permission. Never coerce a number into consent.
         [JsonProperty("Submissions")]
         private string SavedSubmissions
         {
             get => Submissions.ToString();
-            set => Submissions = value switch
+            set => _submissions = value switch
             {
                 nameof(SubmissionMode.Ask) => SubmissionMode.Ask,
                 nameof(SubmissionMode.Automatic) => SubmissionMode.Automatic,
@@ -114,6 +137,7 @@ namespace YARG.Leaderboards
         internal void ForgetSession(ITokenStore store)
         {
             _session = null;
+            Changed?.Invoke();
             if (IsSessionSaved)
             {
                 var id = SessionId;

@@ -21,10 +21,10 @@ namespace YARG.Leaderboards
         public HashWrapper SongHash { get; }
         public IReadOnlyList<string> AccountIds { get; }
 
-        private readonly byte[] _replay;
-        private readonly byte[] _scoringChart;
-        private readonly string _gameVersion;
-        private readonly byte[] _metadata;
+        internal readonly byte[] Replay;
+        internal readonly byte[] ScoringChart;
+        internal readonly string GameVersion;
+        internal readonly byte[] Metadata;
 
         // Account IDs follow replay slot order. A null slot is an explicit guest.
         public ReplaySubmission(Uri provider, Guid key, HashWrapper songHash, IReadOnlyList<string> accountIds,
@@ -67,15 +67,15 @@ namespace YARG.Leaderboards
             Key = key;
             SongHash = songHash;
             AccountIds = Array.AsReadOnly(accountIds.ToArray());
-            _replay = replay;
-            _scoringChart = scoringChart;
-            _gameVersion = gameVersion;
+            Replay = replay;
+            ScoringChart = scoringChart;
+            GameVersion = gameVersion;
             if (metadata != null)
             {
                 byte[] json = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(metadata));
                 if (json.Length <= 8 * 1024)
                 {
-                    _metadata = json;
+                    Metadata = json;
                 }
             }
         }
@@ -110,16 +110,16 @@ namespace YARG.Leaderboards
 
             var form = new MultipartFormDataContent();
             form.Add(Part(claims, "application/json"), "participants");
-            if (_metadata != null)
+            if (Metadata != null)
             {
-                form.Add(Part(_metadata, "application/json"), "songMetadata");
+                form.Add(Part(Metadata, "application/json"), "songMetadata");
             }
-            if (_gameVersion != null)
+            if (GameVersion != null)
             {
-                form.Add(new StringContent(_gameVersion), "gameVersion");
+                form.Add(new StringContent(GameVersion), "gameVersion");
             }
-            form.Add(Part(_replay, "application/octet-stream"), "replayFile", "attempt.replay");
-            form.Add(Part(_scoringChart, "application/octet-stream"), "scoringChart", "scoring.bin");
+            form.Add(Part(Replay, "application/octet-stream"), "replayFile", "attempt.replay");
+            form.Add(Part(ScoringChart, "application/octet-stream"), "scoringChart", "scoring.bin");
 
             var request = new HttpRequestMessage(HttpMethod.Post, "submissions") { Content = form };
             request.Headers.Add("Idempotency-Key", Key.ToString("D"));

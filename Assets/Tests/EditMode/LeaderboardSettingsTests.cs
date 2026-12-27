@@ -182,7 +182,7 @@ namespace YARG.Tests.EditMode
             return new LeaderboardSession(provider, account, DateTimeOffset.UtcNow.AddDays(1), token);
         }
 
-        private static LeaderboardSettings Reload(LeaderboardSettings settings, string from = null, string to = null)
+        internal static LeaderboardSettings Reload(LeaderboardSettings settings, string from = null, string to = null)
         {
             LeaderboardSettings saved = null;
             WithSettingsFile((file, container, path) =>

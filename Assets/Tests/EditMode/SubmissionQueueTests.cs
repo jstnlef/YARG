@@ -1,0 +1,290 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using NUnit.Framework;
+using YARG.Leaderboards;
+using static YARG.Tests.EditMode.LeaderboardClientTests;
+using static YARG.Tests.EditMode.LeaderboardSettingsTests;
+
+namespace YARG.Tests.EditMode
+{
+    public class SubmissionQueueTests
+    {
+        private static readonly Uri Provider = new("https://example.org/yarg/api/");
+        private readonly Guid[] _profiles = { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        private LeaderboardSettings _settings;
+        private string _root;
+        private SubmissionQueue _queue;
+        private ReplaySubmission _submission;
+        private LeaderboardLink _alice;
+        private LeaderboardLink _bob;
+        private int _connections;
+        private Handler _handler;
+
+        [SetUp]
+        public async Task SetUp()
+        {
+            _root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            _settings = new LeaderboardSettings { Tokens = new Tokens() };
+            _settings.Add(Provider, "Test");
+            _alice = await _settings.LinkAsync(_profiles[0], Session(Provider, "a"));
+            _bob = await _settings.LinkAsync(_profiles[2], Session(Provider, "b"));
+            _alice.Submissions = SubmissionMode.Automatic;
+            _bob.Submissions = SubmissionMode.Ask;
+            _connections = 0;
+            _queue = NewQueue();
+            var target = _settings.CaptureTargets(_profiles).Single();
+            _submission = new ReplaySubmission(Provider, Guid.NewGuid(), Song, target.AccountIds,
+                new byte[] { 3, 0, 2 }, new byte[] { 1, 0, 4 }, "nightly", new SongDisplayMetadata { Album = "Étude" });
+            await _queue.EnqueueAsync(_profiles, target, _submission);
+            Assert.AreEqual(0, _connections);
+        }
+
+        private SubmissionQueue NewQueue()
+        {
+            _handler = new Handler();
+            _handler.Success(Uploads);
+            _handler.Success(ALLOWED);
+            return new SubmissionQueue(_root, _settings)
+            {
+                Connect = (url, token) =>
+                {
+                    _connections++;
+                    return LeaderboardClient.ConnectAsync(url, _handler, TimeSpan.FromSeconds(1), token);
+                }
+            };
+        }
+
+        [TearDown]
+        public void CleanUp()
+        {
+            if (Directory.Exists(_root))
+            {
+                Directory.Delete(_root, true);
+            }
+        }
+
+        private Task Drain() => _queue.ProcessAsync(DateTimeOffset.UtcNow, CancellationToken.None);
+
+        [Test]
+        public async Task RestartKeepsExactFilesAndClaimsAndWaitsForEveryOriginalAccount()
+        {
+            foreach (var file in Directory.GetFiles(_root, "*", SearchOption.AllDirectories))
+            {
+                StringAssert.DoesNotContain("test-secret", File.ReadAllText(file));
+            }
+            _settings.ForgetSession(_bob);
+            _settings = Reload(_settings);
+            _queue = NewQueue();
+            await Drain();
+            Assert.AreEqual(0, _connections);
+            var item = PendingSubmission.Load(_root).Single();
+            CollectionAssert.AreEqual(_profiles, item.Profiles);
+            var restored = item.Read();
+            Assert.AreEqual(_submission.Key, restored.Key);
+            Assert.AreEqual(Provider, restored.Provider);
+            Assert.AreEqual(Song, restored.SongHash);
+            Assert.AreEqual("nightly", restored.GameVersion);
+            CollectionAssert.AreEqual(_submission.Metadata, restored.Metadata);
+            CollectionAssert.AreEqual(_submission.Replay, restored.Replay);
+            CollectionAssert.AreEqual(_submission.ScoringChart, restored.ScoringChart);
+
+            await _settings.LinkAsync(_profiles[2], Session(Provider, "b", "fresh"));
+            string claims = null;
+            _handler.InspectUpload = async request =>
+            {
+                var parts = (MultipartFormDataContent) request.Content;
+                claims = await parts.Single(p => p.Headers.ContentDisposition.Name.Trim('"') == "participants")
+                    .ReadAsStringAsync();
+            };
+            _handler.Success(Receipt(REJECTED));
+            await Drain();
+            Assert.AreEqual("[{\"accountId\":\"a\",\"token\":\"test-secret\"},null,{\"accountId\":\"b\",\"token\":\"fresh\"}]", claims);
+            Assert.IsEmpty(Directory.GetDirectories(_root));
+            await Drain();
+            Assert.AreEqual(1, _connections);
+        }
+
+        [TestCase("revoke")]
+        [TestCase("relink")]
+        [TestCase("move")]
+        [TestCase("guest")]
+        public async Task ChangedConsentOrOwnershipDiscardsWithoutContactingTheProvider(string change)
+        {
+            switch (change)
+            {
+                case "revoke":
+                    _bob.Submissions = SubmissionMode.Off;
+                    _bob.Submissions = SubmissionMode.Ask;
+                    break;
+                case "relink":
+                    _settings.Unlink(_bob);
+                    (await _settings.LinkAsync(_profiles[2], Session(Provider, "b"))).Submissions = SubmissionMode.Ask;
+                    break;
+                case "move":
+                    _settings.Edit(Provider, new Uri("https://example.org/other/"), "Moved");
+                    break;
+                case "guest":
+                    (await _settings.LinkAsync(_profiles[1], Session(Provider, "guest"))).Submissions = SubmissionMode.Ask;
+                    break;
+            }
+            await Drain();
+            Assert.AreEqual(0, _connections);
+            Assert.IsEmpty(Directory.GetDirectories(_root));
+        }
+
+        [Test]
+        public async Task ProviderExpiryHoldsTheBandAndOnlyInvalidatesAffectedSessions()
+        {
+            _handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent(@"{'status':401,'code':'session_expired','retryable':false,
+                    'errors':{'participants[2].token':['session_expired']}}")
+            });
+            await Drain();
+            Assert.IsTrue(_bob.RequiresSignIn);
+            Assert.IsFalse(_alice.RequiresSignIn);
+            await Drain();
+            Assert.AreEqual(1, _connections);
+            Assert.AreEqual(_submission.Key, PendingSubmission.Load(_root).Single().Key);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task RetryPreservesKeyAndBackoffAcrossRestart(bool lostResponse)
+        {
+            string key = null;
+            _handler.InspectUpload = request =>
+            {
+                key = request.Headers.GetValues("Idempotency-Key").Single();
+                if (lostResponse)
+                {
+                    throw new HttpRequestException();
+                }
+                return Task.CompletedTask;
+            };
+            var busy = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            {
+                Content = new StringContent(@"{'status':503,'code':'submission_in_progress','retryable':true}")
+            };
+            busy.Headers.Add("Retry-After", "120");
+            _handler.Responses.Enqueue(busy);
+            var before = DateTimeOffset.UtcNow;
+            await Drain();
+            Assert.AreEqual(_submission.Key.ToString("D"), key);
+            _queue = NewQueue();
+            await Drain();
+            Assert.AreEqual(1, _connections);
+            var item = PendingSubmission.Load(_root).Single();
+            Assert.GreaterOrEqual(item.RetryAt, before.AddSeconds(lostResponse ? 15 : 120));
+            string retryKey = null;
+            _handler.InspectUpload = request =>
+            {
+                retryKey = request.Headers.GetValues("Idempotency-Key").Single();
+                return Task.CompletedTask;
+            };
+            _handler.Success(Receipt(REJECTED));
+            await _queue.ProcessAsync(item.RetryAt, CancellationToken.None);
+            Assert.AreEqual(key, retryKey);
+            Assert.IsEmpty(Directory.GetDirectories(_root));
+        }
+
+        [Test]
+        public async Task ProviderBackoffDoesNotDelayOtherDestinationsOrLeakTheirCredentials()
+        {
+            var down = new Uri("https://unavailable.example.org/");
+            _settings.Add(down, "Down");
+            (await _settings.LinkAsync(_profiles[0], Session(down, "different", "other-token"))).Submissions = SubmissionMode.Ask;
+            var target = _settings.CaptureTargets(_profiles).Single(t => t.Provider == down);
+            for (int i = 0; i < 2; i++)
+            {
+                var submission = new ReplaySubmission(down, Guid.NewGuid(), Song, target.AccountIds,
+                    _submission.Replay, _submission.ScoringChart);
+                await _queue.EnqueueAsync(_profiles, target, submission);
+            }
+
+            int failures = 0;
+            var connect = _queue.Connect;
+            _queue.Connect = (url, token) =>
+            {
+                if (url == down)
+                {
+                    failures++;
+                    throw new HttpRequestException();
+                }
+                return connect(url, token);
+            };
+            string body = null;
+            _handler.InspectUpload = async request => body = await request.Content.ReadAsStringAsync();
+            _handler.Success(Receipt(REJECTED));
+            await Drain();
+            await Drain();
+
+            Assert.AreEqual(1, failures);
+            Assert.AreEqual(1, _connections);
+            StringAssert.Contains("test-secret", body);
+            StringAssert.DoesNotContain("other-token", body);
+            var pending = PendingSubmission.Load(_root);
+            Assert.AreEqual(2, pending.Count);
+            Assert.IsTrue(pending.All(item => item.Target.Provider == down));
+        }
+
+        [Test]
+        public async Task ConsentChangeDuringDiscoveryPreventsTheUpload()
+        {
+            var connect = _queue.Connect;
+            _queue.Connect = async (url, token) =>
+            {
+                var client = await connect(url, token);
+                _alice.Submissions = SubmissionMode.Off;
+                return client;
+            };
+            await Drain();
+            await Drain();
+            Assert.AreEqual(1, _handler.Requests.Count);
+            Assert.IsEmpty(Directory.GetDirectories(_root));
+        }
+
+        [Test]
+        public async Task ShutdownDuringDiscoveryKeepsTheAttemptForTheNextRun()
+        {
+            using var stop = new CancellationTokenSource();
+            _queue.Connect = (url, token) =>
+            {
+                stop.Cancel();
+                return Task.FromCanceled<LeaderboardClient>(token);
+            };
+            await _queue.ProcessAsync(DateTimeOffset.UtcNow, stop.Token);
+            Assert.AreEqual(_submission.Key, PendingSubmission.Load(_root).Single().Key);
+            _queue = NewQueue();
+            _handler.Success(Receipt(REJECTED));
+            await Drain();
+            Assert.IsEmpty(Directory.GetDirectories(_root));
+        }
+
+        [Test]
+        public async Task NonRetryableFailureStops()
+        {
+            _handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.Conflict)
+            {
+                Content = new StringContent(@"{'status':409,'code':'replay_already_submitted','retryable':false}")
+            });
+            await Drain();
+            Assert.AreEqual(1, _connections);
+            Assert.IsEmpty(Directory.GetDirectories(_root));
+        }
+
+        [Test]
+        public async Task IncompleteAndInterruptedWritesAreNeverSent()
+        {
+            Directory.CreateDirectory(Path.Combine(_root, Guid.NewGuid().ToString("N") + ".tmp"));
+            File.WriteAllBytes(Path.Combine(_root, _submission.Key.ToString("N"), "chart"), new byte[] { 0 });
+            await Drain();
+            Assert.AreEqual(0, _connections);
+        }
+    }
+}

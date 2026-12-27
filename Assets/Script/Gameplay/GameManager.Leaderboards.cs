@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using YARG.Core.Logging;
 using YARG.Core.Replays;
 using YARG.Leaderboards;
@@ -70,7 +71,8 @@ namespace YARG.Gameplay
         }
 
         // Only EndSong calls this. A manual pause-menu save must never consume the attempt.
-        private LeaderboardPerformance CompleteSubmissions(ReplayInfo replay, string gameVersion)
+        private LeaderboardPerformance CompleteSubmissions(ReplayInfo replay, string gameVersion,
+            Func<IReadOnlyList<Guid>, SubmissionTarget, ReplaySubmission, Task> enqueue)
         {
             var chart = _scoringChart;
             _scoringChart = null;
@@ -102,7 +104,7 @@ namespace YARG.Gameplay
                 }
                 var bytes = File.ReadAllBytes(replay.FilePath);
                 var metadata = SongDisplayMetadata.FromSong(Song);
-                var performance = new LeaderboardPerformance(_submissionProfiles);
+                var performance = new LeaderboardPerformance(_submissionProfiles, enqueue);
                 foreach (var target in _submissionTargets)
                 {
                     performance.Add(target, new ReplaySubmission(target.Provider, Guid.NewGuid(), replay.SongChecksum,
