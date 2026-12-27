@@ -183,7 +183,7 @@ namespace YARG.Leaderboards
                 session: session ?? throw new ArgumentNullException(nameof(session)));
 
         public async Task<SubmissionReceipt> SubmitAsync(ReplaySubmission submission,
-            IReadOnlyList<LeaderboardSession> sessions, CancellationToken cancellationToken = default)
+            IReadOnlyList<LeaderboardSession> sessions, CancellationToken cancellationToken = default, bool publishReplay = false)
         {
             if (submission == null || submission.Provider != BaseAddress)
             {
@@ -195,7 +195,7 @@ namespace YARG.Leaderboards
                 throw new NotSupportedException("This provider does not support the requested submission.");
             }
 
-            using var request = submission.CreateRequest(sessions);
+            using var request = submission.CreateRequest(sessions, publishReplay && Provider.SupportsReplayPublishing);
             var status = await GetSongStatusAsync(submission.SongHash, cancellationToken).ConfigureAwait(false);
             if (!status.SubmissionAllowed)
             {

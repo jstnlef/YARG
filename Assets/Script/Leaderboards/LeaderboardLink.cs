@@ -25,7 +25,11 @@ namespace YARG.Leaderboards
         [JsonRequired] private Guid SessionId { get; set; }
 
         // Turning sharing off and back on must not revive a previously queued performance.
-        [JsonProperty] internal Guid ConsentId { get; private set; } = Guid.NewGuid();
+        [JsonProperty] private Guid ConsentId { get; set; } = Guid.NewGuid();
+        [JsonProperty] private Guid? PublicReplayConsentId { get; set; }
+
+        // Revoking downloads cancels queued public attempts without dropping private scores.
+        internal Guid? ConsentFor(bool publishReplay) => publishReplay ? PublicReplayConsentId : ConsentId;
         internal event Action Changed;
 
         private SubmissionMode _submissions;
@@ -36,8 +40,27 @@ namespace YARG.Leaderboards
             {
                 if (_submissions != value)
                 {
+                    bool keepSharing = PublishReplays && value != SubmissionMode.Off;
                     _submissions = value;
+                    PublicReplayConsentId = keepSharing ? Guid.NewGuid() : null;
                     ConsentId = Guid.NewGuid();
+                    Changed?.Invoke();
+                }
+            }
+        }
+
+        public bool PublishReplays
+        {
+            get => Submissions != SubmissionMode.Off && PublicReplayConsentId.GetValueOrDefault() != Guid.Empty;
+            set
+            {
+                if (PublishReplays == value || Submissions == SubmissionMode.Off)
+                {
+                    return;
+                }
+                PublicReplayConsentId = value ? Guid.NewGuid() : null;
+                if (!value)
+                {
                     Changed?.Invoke();
                 }
             }
@@ -46,6 +69,7 @@ namespace YARG.Leaderboards
         internal void RenewConsent(LeaderboardLink previous)
         {
             _submissions = previous.Submissions;
+            PublicReplayConsentId = previous.PublicReplayConsentId;
             ConsentId = previous.ConsentId;
         }
 

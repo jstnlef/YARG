@@ -279,7 +279,8 @@ namespace YARG.Menu.ScoreScreen
                 // Replay analysis can open its own dialog while the score screen initializes.
                 await UniTask.WaitUntil(() => !dialogs.IsDialogShowing, PlayerLoopTiming.LastUpdate, token);
                 dialog = dialogs.ShowMessage(Localize.Key(keys, "SharePerformance"),
-                    Localize.KeyFormat((keys, "SharePrompt"), songName, provider.AbsoluteUri));
+                    Localize.KeyFormat((keys, "SharePrompt"), songName, provider.AbsoluteUri) +
+                    (performance.NextReplayPublic ? "\n\n" + Localize.Key(keys, "PublicationNotice") : ""));
                 dialog.Message.richText = false;
                 dialog.ClearButtons();
                 bool accepted = false;

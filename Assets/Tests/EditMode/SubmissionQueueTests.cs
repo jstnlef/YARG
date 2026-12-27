@@ -81,6 +81,38 @@ namespace YARG.Tests.EditMode
 
         private Task Drain() => _queue.ProcessAsync(DateTimeOffset.UtcNow, CancellationToken.None);
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task PublishedBandUsesTheSavedDecisionOnlyWithASupportingProvider(bool supportsPublishing)
+        {
+            _handler.Success(Receipt(REJECTED));
+            await Drain();
+            _alice.PublishReplays = _bob.PublishReplays = true;
+            var profiles = new[] { _profiles[0], _profiles[2] };
+            var target = _settings.CaptureTargets(profiles).Single();
+            var attempt = new ReplaySubmission(Provider, Guid.NewGuid(), Song, target.AccountIds,
+                _submission.Replay, _submission.ScoringChart);
+            await _queue.EnqueueAsync(profiles, target, attempt);
+            _settings = Reload(_settings);
+            _queue = NewQueue();
+            _handler.Responses.Clear();
+            _handler.Success(supportsPublishing ? Uploads.Replace("'supportsReplayUpload':true",
+                "'supportsReplayUpload':true,'supportsReplayPublishing':true") : Uploads);
+            _handler.Success(ALLOWED);
+            _handler.Success(Receipt(REJECTED));
+            string claims = null;
+            _handler.InspectUpload = async request =>
+            {
+                var form = (MultipartFormDataContent) request.Content;
+                claims = await form.Single(p => p.Headers.ContentDisposition.Name.Trim('"') == "participants")
+                    .ReadAsStringAsync();
+            };
+            await Drain();
+            Assert.IsNotNull(claims);
+            Assert.AreEqual(supportsPublishing ? 2 : 0, claims.Split(new[] { "\"publishReplay\":true" },
+                StringSplitOptions.None).Length - 1);
+        }
+
         [Test]
         public async Task RestartKeepsExactFilesAndClaimsAndWaitsForEveryOriginalAccount()
         {

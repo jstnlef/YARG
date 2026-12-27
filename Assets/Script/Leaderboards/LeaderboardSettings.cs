@@ -121,8 +121,9 @@ namespace YARG.Leaderboards
                 if (mode != SubmissionMode.Off)
                 {
                     var links = profiles.Select(id => FindLink(provider, id)).ToArray();
+                    bool publish = links.All(l => l?.PublishReplays == true);
                     targets.Add(new SubmissionTarget(provider, mode, links.Select(l => l?.Account.AccountId).ToArray(),
-                        links.Select(l => l?.ConsentId).ToArray()));
+                        links.Select(l => l?.ConsentFor(publish)).ToArray(), publish));
                 }
             }
             return targets;

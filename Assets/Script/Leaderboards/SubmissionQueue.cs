@@ -209,7 +209,7 @@ namespace YARG.Leaderboards
                     Report(item.Key, SubmissionState.Skipped);
                     return;
                 }
-                var receipt = await client.SubmitAsync(submission, sessions, attempt.Token);
+                var receipt = await client.SubmitAsync(submission, sessions, attempt.Token, target.PublishReplay);
                 decision = new SubmissionHistoryEntry(item, SubmissionState.Completed, receipt: receipt);
                 Report(item.Key, SubmissionState.Completed, receipt);
             }

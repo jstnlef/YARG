@@ -27,6 +27,7 @@ namespace YARG.Menu.ScoreScreen
         public IReadOnlyList<Guid> ProfileIds { get; }
         internal IReadOnlyCollection<(Uri Provider, SubmissionStatus Status)> Results => _results.Values;
         internal Uri NextProvider => _pending.Count > 0 ? _pending.Peek().Target.Provider : null;
+        internal bool NextReplayPublic => _pending.Count > 0 && _pending.Peek().Target.PublishReplay;
         internal event Action Changed;
 
         internal LeaderboardPerformance(Guid[] profiles, SubmissionQueue queue)

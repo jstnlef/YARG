@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
@@ -283,6 +284,44 @@ namespace YARG.Tests.EditMode
             Assert.AreEqual(SubmissionMode.Off, Mode(alice, guest));
             first.Submissions = SubmissionMode.Off;
             Assert.AreEqual(SubmissionMode.Off, Mode(bob, alice, Guid.Empty));
+        }
+
+        [Test]
+        public async Task PublicationRequiresEveryPlayerAtSongStartAndSurvivesOnlyWhileConsented()
+        {
+            var settings = new LeaderboardSettings { Tokens = new Tokens() };
+            settings.Add(First, "First");
+            settings.Add(Second, "Second");
+            var profiles = new[] { Guid.NewGuid(), Guid.NewGuid() };
+            var alice = await settings.LinkAsync(profiles[0], Session(First, "a"));
+            alice.Submissions = SubmissionMode.Automatic;
+            var solo = settings.CaptureTargets(new[] { profiles[0] }).Single();
+            Assert.IsFalse(solo.PublishReplay);
+            alice.PublishReplays = true;
+            Assert.IsFalse(solo.PublishReplay);
+            Assert.IsTrue(solo.IsCurrent(settings, new[] { profiles[0] }));
+            Assert.IsFalse(settings.CaptureTargets(profiles).Single().PublishReplay);
+            var bob = await settings.LinkAsync(profiles[1], Session(First, "b"));
+            bob.Submissions = SubmissionMode.Ask;
+            Assert.IsFalse(settings.CaptureTargets(profiles).Single().PublishReplay);
+            bob.PublishReplays = true;
+            var band = settings.CaptureTargets(profiles).Single();
+            Assert.IsTrue(band.PublishReplay);
+            Assert.IsTrue(band.IsCurrent(Reload(settings), profiles));
+            Assert.IsFalse(band.IsCurrent(Reload(settings, "PublicReplayConsentId", "Unknown"), profiles));
+            var other = await settings.LinkAsync(profiles[0], Session(Second, "a"));
+            other.Submissions = SubmissionMode.Automatic;
+            Assert.IsFalse(other.PublishReplays);
+            var renewed = await settings.LinkAsync(profiles[1], Session(First, "b", "new"));
+            Assert.IsTrue(band.IsCurrent(settings, profiles));
+            renewed.PublishReplays = false;
+            renewed.PublishReplays = true;
+            Assert.IsFalse(band.IsCurrent(settings, profiles));
+            alice.PublishReplays = false;
+            Assert.IsTrue(solo.IsCurrent(settings, new[] { profiles[0] }));
+            renewed.Submissions = SubmissionMode.Off;
+            renewed.Submissions = SubmissionMode.Automatic;
+            Assert.IsFalse(renewed.PublishReplays);
         }
 
         [Test]

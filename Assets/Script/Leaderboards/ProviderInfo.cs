@@ -21,6 +21,7 @@ namespace YARG.Leaderboards
         public bool SupportsLeaderboardRead => Capabilities.SupportsLeaderboardRead;
         public bool SupportsAccounts => Capabilities.SupportsAccounts;
         public bool SupportsReplayUpload => Capabilities.SupportsReplayUpload;
+        public bool SupportsReplayPublishing => Capabilities.SupportsReplayPublishing;
         public bool SupportsAccountRegistration => Capabilities.SupportsAccountRegistration;
 
         private sealed class ProviderCapabilities
@@ -29,6 +30,7 @@ namespace YARG.Leaderboards
             [JsonRequired] public bool SupportsLeaderboardRead { get; set; }
             [JsonRequired] public bool SupportsAccounts { get; set; }
             [JsonRequired] public bool SupportsReplayUpload { get; set; }
+            [JsonProperty] public bool SupportsReplayPublishing { get; set; }
             [JsonRequired] public bool SupportsAccountRegistration { get; set; }
         }
 

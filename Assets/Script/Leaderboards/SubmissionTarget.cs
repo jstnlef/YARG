@@ -9,15 +9,18 @@ namespace YARG.Leaderboards
     {
         public Uri Provider { get; }
         public SubmissionMode Mode { get; }
+        public bool PublishReplay { get; }
         public IReadOnlyList<string> AccountIds { get; }
 
         [JsonProperty] internal IReadOnlyList<Guid?> ConsentIds { get; }
 
         [JsonConstructor]
-        internal SubmissionTarget(Uri provider, SubmissionMode mode, string[] accountIds, Guid?[] consentIds)
+        internal SubmissionTarget(Uri provider, SubmissionMode mode, string[] accountIds, Guid?[] consentIds,
+            bool publishReplay)
         {
             Provider = LeaderboardSettings.NormalizeAddress(provider);
             Mode = mode;
+            PublishReplay = publishReplay;
             AccountIds = Array.AsReadOnly(accountIds);
             ConsentIds = Array.AsReadOnly(consentIds);
         }
@@ -33,7 +36,8 @@ namespace YARG.Leaderboards
             for (int i = 0; i < profiles.Count; i++)
             {
                 var link = settings.FindLink(Provider, profiles[i]);
-                if (link?.Account.AccountId != AccountIds[i] || link?.ConsentId != ConsentIds[i])
+                if (link?.Account.AccountId != AccountIds[i] || link?.ConsentFor(PublishReplay) != ConsentIds[i] ||
+                    (PublishReplay && link?.PublishReplays != true))
                 {
                     return false;
                 }

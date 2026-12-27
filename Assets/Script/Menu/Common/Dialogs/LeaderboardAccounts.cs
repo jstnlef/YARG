@@ -70,6 +70,10 @@ namespace YARG.Menu.Dialogs
             if (link != null)
             {
                 status += " • " + Localize.Key(KEYS, "Submit" + link.Submissions);
+                if (link.PublishReplays)
+                {
+                    status += " • " + Localize.Key(KEYS, "PublicReplays");
+                }
             }
             list.AddListButton($"{label} • {status}", () =>
             {
@@ -91,6 +95,14 @@ namespace YARG.Menu.Dialogs
                 AddChoice(SubmissionMode.Off);
                 AddChoice(SubmissionMode.Ask);
                 AddChoice(SubmissionMode.Automatic);
+                if (link.Submissions != SubmissionMode.Off)
+                {
+                    choices.AddDialogButton(KEYS + ".ReplaySharing", MenuData.Colors.BrightButton, () =>
+                    {
+                        Dialogs.ClearDialog();
+                        ShowReplaySharing(profile, link);
+                    });
+                }
 
                 void AddChoice(SubmissionMode mode)
                 {
@@ -105,6 +117,21 @@ namespace YARG.Menu.Dialogs
                         Dialogs.ClearDialog();
                     });
                 }
+            });
+        }
+
+        private static void ShowReplaySharing(YargProfile profile, LeaderboardLink link)
+        {
+            bool publish = !link.PublishReplays;
+            string message = Localize.KeyFormat((KEYS, publish ? "AllowDownloadsPrompt" : "StopDownloadsPrompt"),
+                link.Account.DisplayName, link.Provider.AbsoluteUri);
+            var dialog = Dialogs.ShowMessage(profile.Name, message);
+            dialog.Title.richText = dialog.Message.richText = false;
+            dialog.AddDialogButton(KEYS + (publish ? ".AllowDownloads" : ".StopDownloads"), MenuData.Colors.BrightButton, () =>
+            {
+                link.PublishReplays = publish;
+                SettingsManager.SaveSettings();
+                Dialogs.ClearDialog();
             });
         }
 

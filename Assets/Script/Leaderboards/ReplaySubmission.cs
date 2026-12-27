@@ -80,12 +80,13 @@ namespace YARG.Leaderboards
             }
         }
 
-        internal HttpRequestMessage CreateRequest(IReadOnlyList<LeaderboardSession> sessions)
+        internal HttpRequestMessage CreateRequest(IReadOnlyList<LeaderboardSession> sessions, bool publishReplay = false)
         {
             if (sessions == null || sessions.Count != AccountIds.Count)
             {
                 throw new ArgumentException("Expected one session or guest per replay slot.", nameof(sessions));
             }
+            publishReplay &= !AccountIds.Contains(null);
             var participants = new JArray();
             for (int i = 0; i < sessions.Count; i++)
             {
@@ -100,7 +101,12 @@ namespace YARG.Leaderboards
                     continue;
                 }
                 session.ValidateFor(Provider);
-                participants.Add(new JObject { ["accountId"] = AccountIds[i], ["token"] = session.Token });
+                var claim = new JObject { ["accountId"] = AccountIds[i], ["token"] = session.Token };
+                if (publishReplay)
+                {
+                    claim["publishReplay"] = true;
+                }
+                participants.Add(claim);
             }
             byte[] claims = Encoding.UTF8.GetBytes(participants.ToString(Formatting.None));
             if (claims.Length > 16 * 1024)
