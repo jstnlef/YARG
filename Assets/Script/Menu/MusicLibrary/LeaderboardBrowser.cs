@@ -7,7 +7,6 @@ using System.Threading;
 using Cysharp.Threading.Tasks;
 using TMPro;
 using UnityEngine;
-using UnityEngine.Events;
 using YARG.Core;
 using YARG.Core.Game;
 using YARG.Core.Replays;
@@ -25,13 +24,12 @@ using Object = UnityEngine.Object;
 
 namespace YARG.Menu.MusicLibrary
 {
-    internal sealed class LeaderboardBrowser
+    internal sealed class LeaderboardBrowser : LeaderboardDialog
     {
         private const string KEYS = "Menu.MusicLibrary.Leaderboards";
         private readonly CancellationTokenSource _lifetime = new();
         private readonly SongEntry _song;
         private readonly SoloBoard[] _boards;
-        private readonly ListDialog _dialog;
         private readonly LeaderboardSettings _providers = SettingsManager.Settings.Leaderboards;
         private Stack<string> _cursors = new();
         private (StandingPage Page, Stack<string> Cursors) _standings;
@@ -45,7 +43,7 @@ namespace YARG.Menu.MusicLibrary
         private StandingPage _page;
         private LeaderboardPerformance _performance;
 
-        private LeaderboardBrowser(SongEntry song)
+        private LeaderboardBrowser(SongEntry song) : base(song.Name.Original)
         {
             _song = song;
             _boards = LeaderboardBoards.ForSong(song).OrderByDescending(b => b.Difficulty == Difficulty.Expert)
@@ -54,13 +52,6 @@ namespace YARG.Menu.MusicLibrary
             {
                 _solo = _boards[0];
             }
-            _dialog = DialogManager.Instance.ShowList(song.Name.Original);
-            _dialog.Title.richText = false;
-            _dialog.Title.parseCtrlCharacters = false;
-            _dialog.Title.textWrappingMode = TextWrappingModes.NoWrap;
-            _dialog.Title.enableAutoSizing = true;
-            _dialog.Title.fontSizeMax = 30;
-            _dialog.Title.overflowMode = TextOverflowModes.Ellipsis;
         }
 
         public static UniTask Open(SongEntry song) => OpenResults(song, null);
@@ -119,22 +110,10 @@ namespace YARG.Menu.MusicLibrary
 
                 foreach (var result in status.Receipt.Results)
                 {
-                    string target = result.Slot is int slot
-                        ? Localize.KeyFormat(keys + "Player", slot + 1)
-                        : Instrument.Band.ToLocalizedName();
-                    if (result.Standing is not { } standing)
+                    Label(Localize.SubmissionDetail(new SubmissionResultSummary(result)));
+                    if (result.Standing is { } standing && !GlobalVariables.OfflineMode && _providers.EnabledProviders.Contains(provider))
                     {
-                        string reasons = Localize.List(result.Reasons.Select(Localize.SubmissionReason));
-                        Label($"{target}   ·   {Localize.Key(keys + "Declined")}   ·   {reasons}");
-                        continue;
-                    }
-
-                    // A slot identifies the performance. Credit and the ranked score come from the returned standing.
-                    string owner = standing.IsBand ? target : $"{target}   ·   {PlayerName(standing.Slots[0])}";
-                    Label($"{owner}   ·   {Localize.LeaderboardRank(result)}   ·   {Score(standing)}");
-                    if (!GlobalVariables.OfflineMode && _providers.EnabledProviders.Contains(provider))
-                    {
-                        string board = standing.IsBand ? target : LeaderboardBoards.PartName(standing.Slots[0].Part);
+                        string board = standing.IsBand ? Instrument.Band.ToLocalizedName() : LeaderboardBoards.PartName(standing.Slots[0].Part);
                         Choice($"{Localize.Key(keys + "View")}   ·   {board}", () =>
                         {
                             _performance.Changed -= ShowResults;
@@ -553,39 +532,6 @@ namespace YARG.Menu.MusicLibrary
                     ShowDetails(entry, error: Localize.Key(KEYS, "DownloadFailed"));
                 }
             }
-        }
-
-        private void Reset(string title, UnityAction back = null)
-        {
-            _dialog.ResetPage(title, back);
-            Footer(back == null ? "Menu.Common.Close" : "Menu.Common.Back", back ?? DialogManager.Instance.ClearDialog);
-        }
-
-        private void Footer(string key, UnityAction action)
-        {
-            var text = _dialog.AddDialogButton(key, action).Text;
-            text.enableAutoSizing = true;
-            text.fontSizeMax = 24;
-        }
-
-        private void Label(string value)
-        {
-            var label = _dialog.AddListEntry(_dialog.Title);
-            label.fontStyle = FontStyles.Normal;
-            label.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 48);
-            label.text = value;
-        }
-
-        private TextMeshProUGUI Choice(string value, UnityAction action)
-        {
-            var label = _dialog.AddListButton(value, action, closeOnClick: false).Text;
-            label.richText = false;
-            label.enableAutoSizing = true;
-            label.fontSizeMax = 30;
-            label.parseCtrlCharacters = false;
-            label.textWrappingMode = TextWrappingModes.NoWrap;
-            label.overflowMode = TextOverflowModes.Ellipsis;
-            return label;
         }
 
         private static void Column(TextMeshProUGUI label, float left, float right, string text)

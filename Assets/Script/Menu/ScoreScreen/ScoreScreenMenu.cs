@@ -256,7 +256,8 @@ namespace YARG.Menu.ScoreScreen
             {
                 return (prefix + Localize.Key(keys + "Mixed"), ColoredPillElement.ColoredPillPreset.Yellow);
             }
-            string rank = ranked == 1 ? Localize.LeaderboardRank(outcomes[0]) : Localize.KeyFormat(keys + "RankedCount", ranked);
+            string rank = ranked == 1 ? Localize.LeaderboardRank(new SubmissionResultSummary(outcomes[0]))
+                : Localize.KeyFormat(keys + "RankedCount", ranked);
             return (prefix + rank, ColoredPillElement.ColoredPillPreset.Green);
         }
 

@@ -16,6 +16,8 @@ namespace YARG.Leaderboards
         private readonly string _root;
         private readonly LeaderboardSettings _settings;
         private readonly SemaphoreSlim _wake = new(0, 1);
+        private readonly HashSet<Guid> _requested = new();
+        private readonly HashSet<Guid> _uploading = new();
         internal Func<Uri, CancellationToken, Task<LeaderboardClient>> Connect = LeaderboardClient.ConnectAsync;
 
         public event Action<Guid, SubmissionStatus> Updated;
@@ -65,6 +67,32 @@ namespace YARG.Leaderboards
             }
         }
 
+        public async Task<IReadOnlyList<SubmissionHistoryEntry>> HistoryAsync(int offset, int count)
+        {
+            var pending = await Task.Run(() => PendingSubmission.Load(_root, forHistory: true));
+            var delays = pending.Where(item => item.Target.IsCurrent(_settings, item.Profiles))
+                .GroupBy(item => item.Target.Provider).ToDictionary(g => g.Key, g => g.Max(i => i.RetryAfter));
+            var page = pending.OrderByDescending(item => item.CreatedAt).Skip(offset).Take(count)
+                .Select(item => SubmissionHistoryEntry.Pending(item, _settings,
+                    delays.GetValueOrDefault(item.Target.Provider), _uploading.Contains(item.Key))).ToList();
+            if (page.Count < count)
+            {
+                var finished = await Task.Run(() => SubmissionHistoryEntry.Read(_root,
+                    Math.Max(0, offset - pending.Count), count - page.Count).ToList());
+                page.AddRange(finished.Where(entry => pending.All(item => item.Key != entry.Key)));
+            }
+            return page;
+        }
+
+        // Only wake the existing worker. A request cannot create an attempt or substitute a file or account.
+        public void RequestRetry(SubmissionHistoryEntry entry)
+        {
+            if (entry.CanRetry && !_uploading.Contains(entry.Key) && _requested.Add(entry.Key) && _wake.CurrentCount == 0)
+            {
+                _wake.Release();
+            }
+        }
+
         public async Task RunAsync(CancellationToken token)
         {
             try
@@ -91,16 +119,21 @@ namespace YARG.Leaderboards
 
         internal async Task<bool> ProcessAsync(DateTimeOffset now, CancellationToken token)
         {
+            var requests = new HashSet<Guid>(_requested);
+            _requested.Clear();
             var pending = await Task.Run(() => PendingSubmission.Load(_root), token);
             var providers = pending.GroupBy(item => item.Target.Provider);
-            await Task.WhenAll(providers.Select(group => ProcessProviderAsync(group, now, token)));
+            await Task.WhenAll(providers.Select(group => ProcessProviderAsync(group, requests, now, token)));
             return pending.Count != 0;
         }
 
-        private async Task ProcessProviderAsync(IEnumerable<PendingSubmission> items, DateTimeOffset now, CancellationToken token)
+        private async Task ProcessProviderAsync(IEnumerable<PendingSubmission> items, HashSet<Guid> requests,
+            DateTimeOffset now, CancellationToken token)
         {
-            // A busy destination should not receive the rest of its backlog during backoff.
-            bool waiting = items.Any(item => item.RetryAt > now && item.Target.IsCurrent(_settings, item.Profiles));
+            // A manual retry can shorten local backoff, never a provider's Retry-After.
+            var current = items.Where(item => item.Target.IsCurrent(_settings, item.Profiles));
+            bool blocked = current.Any(item => item.RetryAfter > now);
+            bool waiting = current.Any(item => item.RetryAt > now);
             foreach (var item in items)
             {
                 token.ThrowIfCancellationRequested();
@@ -111,10 +144,12 @@ namespace YARG.Leaderboards
                         Report(item.Key, SubmissionState.Skipped);
                         await Task.Run(item.Delete);
                     }
-                    else if (!waiting)
+                    else if (!blocked && (!waiting || requests.Contains(item.Key)))
                     {
+                        _uploading.Add(item.Key);
                         await SendAsync(item, token);
-                        waiting = item.RetryAt > now;
+                        blocked = item.RetryAfter > now;
+                        waiting |= item.RetryAt > now;
                     }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -126,6 +161,10 @@ namespace YARG.Leaderboards
                     Report(item.Key, SubmissionState.Failed);
                     // A damaged or inaccessible file must not block unrelated attempts.
                     YargLogger.LogWarning("Could not process a queued leaderboard submission.");
+                }
+                finally
+                {
+                    _uploading.Remove(item.Key);
                 }
             }
         }
@@ -144,6 +183,7 @@ namespace YARG.Leaderboards
             }
 
             bool contactingProvider = false;
+            SubmissionHistoryEntry decision;
             try
             {
                 var sessions = new LeaderboardSession[links.Length];
@@ -170,6 +210,7 @@ namespace YARG.Leaderboards
                     return;
                 }
                 var receipt = await client.SubmitAsync(submission, sessions, attempt.Token);
+                decision = new SubmissionHistoryEntry(item, SubmissionState.Completed, receipt: receipt);
                 Report(item.Key, SubmissionState.Completed, receipt);
             }
             catch (OperationCanceledException) when (attempt.IsCancellationRequested)
@@ -195,7 +236,8 @@ namespace YARG.Leaderboards
             catch (Exception e) when (contactingProvider &&
                 e is HttpRequestException or IOException or TimeoutException or InvalidDataException or ProviderException { Retryable: true })
             {
-                await Task.Run(() => item.Retry((e as ProviderException)?.RetryAfter));
+                var error = e as ProviderException;
+                await Task.Run(() => item.Retry(error?.RetryAfter, error?.Code));
                 Report(item.Key, SubmissionState.Retrying);
                 return;
             }
@@ -207,6 +249,7 @@ namespace YARG.Leaderboards
                     SubmissionUnavailableException error => error.Status.ReasonCode,
                     _ => "submission_unsupported"
                 };
+                decision = new SubmissionHistoryEntry(item, SubmissionState.Declined, reason);
                 Report(item.Key, SubmissionState.Declined, reason: reason);
                 YargLogger.LogInfo("The provider declined the leaderboard submission. The score remains local.");
             }
@@ -222,7 +265,7 @@ namespace YARG.Leaderboards
             }
 
             // A validated receipt is final, including rejection or a mix of outcomes.
-            await Task.Run(item.Delete);
+            await Task.Run(() => item.Finish(decision));
         }
     }
 }

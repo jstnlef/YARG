@@ -16,6 +16,7 @@ namespace YARG.Leaderboards
         private const int MAX_MANIFEST_BYTES = 128 * 1024;
         private static readonly JsonSerializerSettings JsonSettings = new() { DateParseHandling = DateParseHandling.None };
 
+        [JsonRequired] public DateTimeOffset CreatedAt { get; private set; }
         [JsonRequired] public Guid Key { get; private set; }
         [JsonRequired] public SubmissionTarget Target { get; private set; }
         [JsonRequired] public Guid[] Profiles { get; private set; }
@@ -26,14 +27,20 @@ namespace YARG.Leaderboards
         [JsonProperty] public SongDisplayMetadata Metadata { get; private set; }
         [JsonProperty] public int Failures { get; private set; }
         [JsonProperty] public DateTimeOffset RetryAt { get; private set; }
+        [JsonProperty] public DateTimeOffset RetryAfter { get; private set; }
+        [JsonProperty] public string FailureCode { get; private set; }
+
+        internal bool Incomplete { get; private set; }
 
         private string _directory;
+        private string ResultPath => Path.Combine(Path.GetDirectoryName(_directory), $"{CreatedAt.UtcDateTime.Ticks:D19}-{Key:N}.result");
         private string Manifest => Path.Combine(_directory, "attempt.json");
 
         internal static void Save(string root, IReadOnlyList<Guid> profiles, SubmissionTarget target, ReplaySubmission submission)
         {
             var item = new PendingSubmission
             {
+                CreatedAt = DateTimeOffset.UtcNow,
                 Key = submission.Key,
                 Profiles = profiles.ToArray(),
                 Target = target,
@@ -74,7 +81,7 @@ namespace YARG.Leaderboards
             return bytes;
         }
 
-        internal static List<PendingSubmission> Load(string root)
+        internal static List<PendingSubmission> Load(string root, bool forHistory = false)
         {
             var items = new List<PendingSubmission>();
             if (!Directory.Exists(root))
@@ -104,6 +111,19 @@ namespace YARG.Leaderboards
                         throw new InvalidDataException();
                     }
                     item._directory = path;
+                    if (File.Exists(item.ResultPath))
+                    {
+                        // The decision made it to disk before an interrupted payload cleanup.
+                        if (!forHistory)
+                        {
+                            item.Delete();
+                        }
+                        continue;
+                    }
+                    if (forHistory)
+                    {
+                        item.Incomplete = !item.HasFile("replay", item.ReplayLength) || !item.HasFile("chart", item.ChartLength);
+                    }
                     items.Add(item);
                 }
                 catch (Exception)
@@ -114,35 +134,51 @@ namespace YARG.Leaderboards
             return items;
         }
 
+        private bool HasFile(string name, int expected)
+        {
+            var file = new FileInfo(Path.Combine(_directory, name));
+            return file.Exists && file.Length == expected;
+        }
+
         internal ReplaySubmission Read()
         {
             byte[] ReadFile(string name, int expected)
             {
-                string path = Path.Combine(_directory, name);
-                if (new FileInfo(path).Length != expected)
+                if (!HasFile(name, expected))
                 {
                     throw new InvalidDataException("Incomplete leaderboard submission.");
                 }
-                return File.ReadAllBytes(path);
+                return File.ReadAllBytes(Path.Combine(_directory, name));
             }
 
             return new ReplaySubmission(Target.Provider, Key, HashWrapper.FromString(SongHash), Target.AccountIds,
                 ReadFile("replay", ReplayLength), ReadFile("chart", ChartLength), GameVersion, Metadata);
         }
 
-        internal void Retry(TimeSpan? retryAfter)
+        internal void Retry(TimeSpan? retryAfter, string failureCode)
         {
             var delay = TimeSpan.FromSeconds(15 * (1 << Math.Min(Failures, 6)));
-            if (retryAfter > delay)
-            {
-                delay = retryAfter.Value;
-            }
-            Failures++;
             var now = DateTimeOffset.UtcNow;
-            RetryAt = delay >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now + delay;
+            RetryAfter = retryAfter switch
+            {
+                null => default,
+                { } value when value >= DateTimeOffset.MaxValue - now => DateTimeOffset.MaxValue,
+                { } value => now + value
+            };
+            RetryAt = RetryAfter > now + delay ? RetryAfter : now + delay;
+            FailureCode = failureCode;
+            Failures++;
             string temp = Manifest + ".tmp";
             File.WriteAllBytes(temp, Serialize());
             File.Replace(temp, Manifest, null);
+        }
+
+        internal void Finish(SubmissionHistoryEntry entry)
+        {
+            string temp = Path.Combine(_directory, "result.tmp");
+            File.WriteAllText(temp, JsonConvert.SerializeObject(entry));
+            File.Move(temp, ResultPath);
+            Delete();
         }
 
         internal void Delete() => Directory.Delete(_directory, true);

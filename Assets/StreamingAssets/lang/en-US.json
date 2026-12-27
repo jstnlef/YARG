@@ -446,6 +446,18 @@
             "Name": "History",
             "HistoryTab": "History",
             "ImportTab": "Imported Replays",
+            "Submissions": {
+                "Title": "Submissions",
+                "Empty": "No leaderboard submissions yet.",
+                "Loading": "Loading submissions…",
+                "Unavailable": "Could not read submission history.",
+                "Refresh": "Refresh",
+                "Retry": "Retry now",
+                "Requested": "Retry requested",
+                "RetryAt": "Next automatic retry after {0}",
+                "MissingSong": "Song {0}",
+                "Decision": "Ranks shown at the time of submission"
+            },
             "ReplayVersions": {
                 "4-0": "v0.12.0-v0.12.1",
                 "5-0": "v0.12.2-v0.12.6",

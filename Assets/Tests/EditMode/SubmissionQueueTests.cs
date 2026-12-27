@@ -319,6 +319,130 @@ namespace YARG.Tests.EditMode
             Assert.AreEqual(33, individual.Standing.Rank);
             Assert.AreEqual("b", individual.Standing.Slots.Single().AccountId);
             Assert.AreEqual("provider_rule", results.Single(result => result.Slot == null).Reasons.Single());
+
+            var archived = (await NewQueue().HistoryAsync(0, 10)).Single();
+            Assert.AreEqual(SubmissionState.Completed, archived.State);
+            Assert.AreEqual(Provider, archived.Provider);
+            Assert.AreEqual(_submission.Key, archived.Key);
+            Assert.AreEqual(Song.ToString(), archived.SongHash);
+            Assert.IsFalse(archived.CanRetry);
+            var saved = archived.Results.Single(result => result.Slot == 1);
+            Assert.AreEqual("Bob", saved.Player);
+            Assert.AreEqual(33, saved.Rank);
+            Assert.AreEqual(450, saved.Score);
+            Assert.AreEqual(personalBest, saved.PersonalBest);
+            Assert.AreEqual("provider_rule", archived.Results.Single(result => result.Slot == null).Reasons.Single());
+            var file = File.ReadAllText(Directory.GetFiles(_root).Single());
+            StringAssert.DoesNotContain("test-secret", file);
+            StringAssert.DoesNotContain(_profiles[0].ToString(), file);
+            Assert.IsEmpty(Directory.GetDirectories(_root));
+        }
+
+        [Test]
+        public async Task HistoryShowsOfflineAttemptsAndMissingSessionsWithoutPostingAnything()
+        {
+            var queued = (await _queue.HistoryAsync(0, 20)).Single();
+            Assert.AreEqual(SubmissionState.Queued, queued.State);
+            Assert.IsTrue(queued.CanRetry);
+            _settings.ForgetSession(_bob);
+            var held = (await NewQueue().HistoryAsync(0, 20)).Single();
+            Assert.AreEqual(SubmissionState.SignInRequired, held.State);
+            Assert.IsFalse(held.CanRetry);
+            _queue.RequestRetry(queued);
+            await Drain();
+            Assert.AreEqual(0, _connections);
+            Assert.AreEqual(queued.Key, held.Key);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task ManualRetryCanShortenOnlyLocalBackoff(bool providerDelay)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            {
+                Content = new StringContent(@"{'status':503,'code':'provider_unavailable','retryable':true}")
+            };
+            if (providerDelay)
+            {
+                response.Headers.Add("Retry-After", "90");
+            }
+            _handler.Responses.Enqueue(response);
+            var stale = (await _queue.HistoryAsync(0, 1)).Single();
+            await Drain();
+            _queue = NewQueue();
+            var pending = (await _queue.HistoryAsync(0, 1)).Single();
+            Assert.AreEqual(SubmissionState.Retrying, pending.State);
+            Assert.AreEqual("provider_unavailable", pending.Reason);
+            Assert.AreEqual(!providerDelay, pending.CanRetry);
+            Assert.Greater(pending.RetryAt, DateTimeOffset.UtcNow);
+            string key = null;
+            _handler.InspectUpload = request =>
+            {
+                key = request.Headers.GetValues("Idempotency-Key").Single();
+                return Task.CompletedTask;
+            };
+            _handler.Success(Receipt(REJECTED));
+            _queue.RequestRetry(stale);
+            _queue.RequestRetry(pending);
+            await Drain();
+            Assert.AreEqual(providerDelay ? 1 : 2, _connections);
+            Assert.AreEqual(providerDelay ? null : pending.Key.ToString("D"), key);
+            _queue.RequestRetry(stale);
+            await Drain();
+            Assert.AreEqual(providerDelay ? 1 : 2, _connections);
+        }
+
+        [Test]
+        public async Task HistoryPagesPendingBeforeFinalAndNeverRequeuesADecision()
+        {
+            _handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.Conflict)
+            {
+                Content = new StringContent(@"{'status':409,'code':'replay_already_submitted','retryable':false}")
+            });
+            await Drain();
+            var next = new ReplaySubmission(Provider, Guid.NewGuid(), Song, _submission.AccountIds,
+                new byte[] { 42 }, _submission.ScoringChart);
+            await _queue.EnqueueAsync(_profiles, _settings.CaptureTargets(_profiles).Single(), next);
+            var first = (await _queue.HistoryAsync(0, 1)).Single();
+            Assert.AreEqual(next.Key, first.Key);
+            var last = (await _queue.HistoryAsync(1, 1)).Single();
+            Assert.AreEqual(SubmissionState.Declined, last.State);
+            Assert.AreEqual("replay_already_submitted", last.Reason);
+            Assert.IsFalse(last.CanRetry);
+            Assert.IsEmpty(await _queue.HistoryAsync(2, 1));
+            Assert.AreEqual(1, _connections);
+        }
+
+        [Test]
+        public async Task InterruptedCleanupCannotResubmitAFinishedAttempt()
+        {
+            string path = Path.Combine(_root, _submission.Key.ToString("N"));
+            string copy = path + ".tmp";
+            Directory.CreateDirectory(copy);
+            foreach (var file in Directory.GetFiles(path))
+            {
+                File.Copy(file, Path.Combine(copy, Path.GetFileName(file)));
+            }
+            _handler.Success(Receipt(REJECTED));
+            await Drain();
+            Directory.Move(copy, path);
+
+            _queue = NewQueue();
+            Assert.AreEqual(SubmissionState.Completed, (await _queue.HistoryAsync(0, 10)).Single().State);
+            Assert.IsTrue(Directory.Exists(path));
+            await Drain();
+            Assert.AreEqual(1, _connections);
+            Assert.IsFalse(Directory.Exists(path));
+        }
+
+        [Test]
+        public async Task MalformedDecisionsDoNotHideOtherResults()
+        {
+            _handler.Success(Receipt(REJECTED));
+            await Drain();
+            string file = Directory.GetFiles(_root).Single();
+            File.WriteAllText(Path.Combine(_root, "invalid.result"), File.ReadAllText(file).Replace("provider_rule", ""));
+            Assert.AreEqual(_submission.Key, (await _queue.HistoryAsync(0, 10)).Single().Key);
         }
 
         [Test]
@@ -329,6 +453,9 @@ namespace YARG.Tests.EditMode
             await Drain();
             Assert.AreEqual(0, _connections);
             Assert.AreEqual(SubmissionState.Failed, _updates.Last().State);
+            var entry = (await _queue.HistoryAsync(0, 1)).Single();
+            Assert.AreEqual(SubmissionState.Failed, entry.State);
+            Assert.IsFalse(entry.CanRetry);
         }
     }
 }

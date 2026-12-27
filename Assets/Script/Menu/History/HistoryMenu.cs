@@ -75,7 +75,9 @@ namespace YARG.Menu.History
                     () => CurrentSelection?.AnalyzeReplayClick()),
 #endif
                 new NavigationScheme.Entry(MenuAction.Orange, "Menu.History.PlayWithReplay",
-                    () => CurrentSelection?.PlayWithReplayClick())
+                    () => CurrentSelection?.PlayWithReplayClick()),
+                new NavigationScheme.Entry(MenuAction.Start, "Menu.History.Submissions.Title",
+                    SubmissionHistoryDialog.Open)
             }, false));
 
             _headerTabs.TabChanged += OnTabChanged;

@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using YARG.Core;
 using YARG.Leaderboards;
 
 namespace YARG.Localization
@@ -37,8 +38,26 @@ namespace YARG.Localization
                 ? label : code.Replace('_', ' ');
         }
 
-        public static string LeaderboardRank(SubmissionResult result) =>
-            KeyFormat(RESULTS + (result.PersonalBest == true ? "NewBest" : "PreviousBest"), result.Standing.Rank);
+        public static string LeaderboardRank(SubmissionResultSummary result) =>
+            KeyFormat(RESULTS + (result.PersonalBest == true ? "NewBest" : "PreviousBest"), result.Rank.Value);
+
+        public static string SubmissionDetail(SubmissionResultSummary result)
+        {
+            string target = result.Slot is int slot ? KeyFormat(RESULTS + "Player", slot + 1)
+                : Instrument.Band.ToLocalizedName();
+            if (!result.Rank.HasValue)
+            {
+                string reasons = List(result.Reasons.Select(SubmissionReason));
+                return $"{target}   ·   {Key(RESULTS + "Declined")}   ·   {reasons}";
+            }
+            if (result.Player != null)
+            {
+                target += "   ·   " + result.Player;
+            }
+            string score = result.ExpertPercentage is { } percentage ? $"{percentage:N2}%" :
+                KeyFormat("Menu.MusicLibrary.Leaderboards.Score", result.Score.Value);
+            return $"{target}   ·   {LeaderboardRank(result)}   ·   {score}";
+        }
 
         public static string LeaderboardError(Exception error) => error switch
         {
