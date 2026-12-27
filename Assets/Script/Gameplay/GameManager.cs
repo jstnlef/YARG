@@ -761,6 +761,7 @@ namespace YARG.Gameplay
                     .Average(),
 
                 ReplayInfo = replayInfo,
+                LeaderboardPerformance = CompleteSubmissions(replayInfo, GlobalVariables.Instance.CurrentVersion),
             };
 
             RecordScores(replayInfo);
@@ -1071,6 +1072,7 @@ namespace YARG.Gameplay
             if (!PlayerHasFailed)
             {
                 PlayerHasFailed = true;
+                _scoringChart = null;
 
                 if (_players.Count > 1)
                 {
@@ -1108,6 +1110,8 @@ namespace YARG.Gameplay
                 EngineManager.InitializeHappiness(false);
             }
 
+            // A replay stores one No Fail value and cannot represent a mid-song change.
+            _scoringChart = null;
             InvalidateScores("Menu.Toast.NoFailScore");
 
             EngineManager.NoFailChanged(mode != NoFailMode.Off);

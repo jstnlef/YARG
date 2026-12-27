@@ -109,6 +109,24 @@ namespace YARG.Leaderboards
             return _links.Find(l => l.Provider == provider && l.ProfileId == profileId);
         }
 
+        // Browsing can be off at a destination that still accepts this profile's submissions.
+        public bool HasSubmissionPreferences => _links.Any(link => link.Submissions != SubmissionMode.Off);
+
+        public List<SubmissionTarget> CaptureTargets(IReadOnlyList<Guid> profiles)
+        {
+            var targets = new List<SubmissionTarget>();
+            foreach (var provider in _links.Select(link => link.Provider).Distinct())
+            {
+                var mode = GetSubmissionMode(provider, profiles);
+                if (mode != SubmissionMode.Off)
+                {
+                    targets.Add(new SubmissionTarget(provider, mode, profiles.Select(id =>
+                        FindLink(provider, id)?.Account.AccountId).ToArray()));
+                }
+            }
+            return targets;
+        }
+
         // A guest has no saved consent. Ask before sharing a band replay with any guests.
         public SubmissionMode GetSubmissionMode(Uri address, IReadOnlyList<Guid> profiles)
         {

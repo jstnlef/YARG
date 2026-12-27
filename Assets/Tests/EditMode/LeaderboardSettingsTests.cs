@@ -155,7 +155,7 @@ namespace YARG.Tests.EditMode
             });
         }
 
-        private sealed class Tokens : ITokenStore
+        internal sealed class Tokens : ITokenStore
         {
             private readonly Dictionary<string, string> _tokens = new();
             public int Count => _tokens.Count;
@@ -174,7 +174,7 @@ namespace YARG.Tests.EditMode
             public Task DeleteAsync(string key) => Task.FromResult(_tokens.Remove(key));
         }
 
-        private static LeaderboardSession Session(Uri provider, string id, string token = "test-secret",
+        internal static LeaderboardSession Session(Uri provider, string id, string token = "test-secret",
             string displayName = "Alice")
         {
             var account = ProviderResponse<PlayerAccount>.Parse(HttpStatusCode.OK,
@@ -283,6 +283,45 @@ namespace YARG.Tests.EditMode
             Assert.AreEqual(SubmissionMode.Off, Mode(alice, guest));
             first.Submissions = SubmissionMode.Off;
             Assert.AreEqual(SubmissionMode.Off, Mode(bob, alice, Guid.Empty));
+        }
+
+        [Test]
+        public async Task SubmissionTargetsPreserveSlotOrderAndGuestPositionsAcrossProviders()
+        {
+            var settings = new LeaderboardSettings(Official) { Tokens = new Tokens() };
+            var alice = Guid.NewGuid();
+            var bob = Guid.NewGuid();
+            var profiles = new[] { bob, alice };
+            settings.Add(First, "One");
+            settings.Add(Second, "Browsing");
+            settings.SetEnabled(Second, true);
+            Assert.IsFalse(settings.HasSubmissionPreferences);
+            (await settings.LinkAsync(alice, Session(First, "a"))).Submissions = SubmissionMode.Automatic;
+            (await settings.LinkAsync(bob, Session(Official, "b2"))).Submissions = SubmissionMode.Automatic;
+            (await settings.LinkAsync(alice, Session(Official, "a2"))).Submissions = SubmissionMode.Automatic;
+
+            var targets = settings.CaptureTargets(profiles);
+            Assert.AreEqual(2, targets.Count);
+            var first = targets.Find(t => t.Provider == First);
+            var official = targets.Find(t => t.Provider == Official);
+            Assert.AreEqual(SubmissionMode.Ask, first.Mode);
+            CollectionAssert.AreEqual(new[] { null, "a" }, first.AccountIds);
+            Assert.AreEqual(SubmissionMode.Automatic, official.Mode);
+            CollectionAssert.AreEqual(new[] { "b2", "a2" }, official.AccountIds);
+            Assert.IsTrue(first.IsCurrent(settings, profiles));
+            Assert.IsFalse(official.IsCurrent(settings, new[] { alice, bob }));
+
+            // A new link cannot claim a guest slot, even if the provider would still ask for permission.
+            (await settings.LinkAsync(bob, Session(First, "b"))).Submissions = SubmissionMode.Ask;
+            Assert.IsFalse(first.IsCurrent(settings, profiles));
+            Assert.IsNull(first.AccountIds[0]);
+            var renewed = await settings.LinkAsync(bob, Session(Official, "b2", "replacement"));
+            Assert.IsTrue(official.IsCurrent(settings, profiles));
+            renewed.Submissions = SubmissionMode.Ask;
+            Assert.IsFalse(official.IsCurrent(settings, profiles));
+            settings.Unlink(renewed);
+            (await settings.LinkAsync(bob, Session(Official, "other"))).Submissions = SubmissionMode.Automatic;
+            Assert.IsFalse(official.IsCurrent(settings, profiles));
         }
 
         [Test]

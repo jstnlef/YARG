@@ -1,5 +1,9 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
 using System.Runtime.Serialization;
 using NUnit.Framework;
 using UnityEngine;
@@ -11,6 +15,8 @@ using YARG.Core.Engine.Vocals;
 using YARG.Core.Game;
 using YARG.Core.Input;
 using YARG.Core.Replays;
+using YARG.Core.Song;
+using YARG.Leaderboards;
 using static YARG.Tests.EditMode.ProductionObjects;
 
 namespace YARG.Tests.EditMode
@@ -108,6 +114,145 @@ namespace YARG.Tests.EditMode
             var player = NewComponent(playerType);
             SetMember(player, "Player", person);
             return player;
+        }
+
+        [TestCase("live")]
+        [TestCase("allow")]
+        [TestCase("skip")]
+        [TestCase("leave")]
+        [TestCase("revoked on score screen")]
+        [TestCase("practice")]
+        [TestCase("replay")]
+        [TestCase("replay player")]
+        [TestCase("bot")]
+        [TestCase("dropout")]
+        [TestCase("reordered")]
+        [TestCase("save failed")]
+        [TestCase("revoked")]
+        public async Task OnlyCompletedLiveRostersProduceSubmissions(string scenario)
+        {
+            var address = new Uri("https://example.org/boards/");
+            var settings = (LeaderboardSettings) GetMember(_settings.Current, "Leaderboards");
+            settings.Tokens = new LeaderboardSettingsTests.Tokens();
+            settings.Add(address, "One");
+            var second = new Uri("https://second.example.org/");
+            bool ask = scenario is "allow" or "skip" or "leave" or "revoked on score screen";
+            if (ask)
+            {
+                settings.Add(second, "Two");
+            }
+            var manager = NewComponent("YARG.Gameplay.GameManager");
+            var players = (IList) Activator.CreateInstance(typeof(List<>).MakeGenericType(Find("YARG.Gameplay.Player.BasePlayer")));
+            var roster = Array.CreateInstance(Find("YARG.Player.YargPlayer"), 3);
+            var profiles = new[] { new YargProfile(), new YargProfile(), new YargProfile { IsBot = true } };
+            for (int i = 0; i < profiles.Length; i++)
+            {
+                var player = GameplayPlayer("YARG.Gameplay.Player.FiveFretGuitarPlayer", profiles[i], EnginePreset.Default);
+                var person = GetMember(player, "Player");
+                roster.SetValue(person, i);
+                if (i == 2)
+                {
+                    SetMember(person, "SittingOut", true);
+                    continue;
+                }
+                players.Add(player);
+                SetMember(person, "IsActive", true);
+                var link = await settings.LinkAsync(profiles[i].Id, LeaderboardSettingsTests.Session(address, $"p{i}"));
+                link.Submissions = SubmissionMode.Automatic;
+                settings.ForgetSession(link);
+                if (ask)
+                {
+                    var other = await settings.LinkAsync(profiles[i].Id, LeaderboardSettingsTests.Session(second, $"p{i}"));
+                    other.Submissions = SubmissionMode.Ask;
+                    settings.ForgetSession(other);
+                }
+            }
+            SetMember(manager, "YargPlayers", roster);
+            SetMember(manager, "_players", players);
+            SetMember(manager, "IsPractice", scenario == "practice");
+            SetMember(roster.GetValue(0), "IsReplay", scenario == "replay player");
+            profiles[1].IsBot = scenario == "bot";
+
+            var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()));
+            try
+            {
+                var bytes = LeaderboardClientTests.RecordReplay(directory.FullName, "valid");
+                var replay = ReplayIO.TryReadMetadata(directory.GetFiles("*.replay").Single().FullName).Info;
+                var song = LeaderboardBoardTests.Song(AvailableParts.Default);
+                SetMember(song, "_hash", replay.SongChecksum);
+                SetMember(song, "_rawGenre", SortString.Empty);
+                SetMember(manager, "Song", song);
+                if (scenario == "replay")
+                {
+                    SetMember(manager, "ReplayInfo", replay);
+                }
+
+                // Neither submission mode needs a dialog or session lookup during loading.
+                Call(manager, "PrepareSubmissions");
+                var chart = new SongChart(192);
+                SetMember(manager, "Chart", chart);
+                Call(manager, "CaptureScoringChart");
+                if (scenario is "practice" or "replay" or "replay player" or "bot")
+                {
+                    Assert.IsNull(GetMember(manager, "_scoringChart"));
+                    return;
+                }
+
+                var original = ScoringChartIO.Serialize(chart);
+                SetMember(manager, "Chart", new SongChart(480));
+                if (scenario == "dropout")
+                {
+                    Call(roster.GetValue(1), "DropOut");
+                }
+                if (scenario == "reordered")
+                {
+                    (players[0], players[1]) = (players[1], players[0]);
+                }
+                if (scenario == "revoked")
+                {
+                    settings.FindLink(address, profiles[1].Id).Submissions = SubmissionMode.Off;
+                }
+
+                var result = Call(manager, "CompleteSubmissions", scenario == "save failed" ? null : replay, "test");
+                Assert.IsNull(Call(manager, "CompleteSubmissions", replay, "test"));
+                if (scenario != "live" && !ask)
+                {
+                    Assert.IsNull(result);
+                    return;
+                }
+                CollectionAssert.AreEqual(profiles.Take(2).Select(p => p.Id), (IEnumerable) GetMember(result, "ProfileIds"));
+                var approved = (IReadOnlyList<ReplaySubmission>) GetMember(result, "Submissions");
+                var submission = approved.Single();
+                Assert.AreEqual(address, submission.Provider);
+                if (ask)
+                {
+                    Assert.AreEqual(second, GetMember(result, "NextProvider"));
+                    if (scenario == "revoked on score screen")
+                    {
+                        settings.FindLink(second, profiles[0].Id).Submissions = SubmissionMode.Off;
+                    }
+                    if (scenario == "leave")
+                    {
+                        Call(result, "DiscardPending");
+                    }
+                    Call(result, "Resolve", second, scenario != "skip", settings);
+                    Assert.IsNull(GetMember(result, "NextProvider"));
+                    Call(result, "Resolve", second, true, settings);
+                    Assert.AreEqual(scenario == "allow" ? 2 : 1, approved.Count);
+                    if (scenario == "allow")
+                    {
+                        submission = approved[1];
+                        Assert.AreEqual(second, submission.Provider);
+                    }
+                }
+                CollectionAssert.AreEqual(new[] { "p0", "p1" }, submission.AccountIds);
+                CollectionAssert.AreEqual(original, (byte[]) GetMember(submission, "_scoringChart"));
+                CollectionAssert.AreEqual(bytes, (byte[]) GetMember(submission, "_replay"));
+            }
+            finally
+            {
+                directory.Delete(true);
+            }
         }
 
         [Test]

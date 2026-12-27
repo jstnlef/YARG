@@ -23,6 +23,8 @@ using YARG.Core.Replays;
 using YARG.Core.Replays.Analyzer;
 using YARG.Core.Song;
 using YARG.Localization;
+using YARG.Menu.Data;
+using YARG.Menu.Dialogs;
 using YARG.Menu.MusicLibrary;
 using YARG.Menu.Navigation;
 using YARG.Menu.Persistent;
@@ -181,6 +183,49 @@ namespace YARG.Menu.ScoreScreen
 
             //set restarting state
             _restartingSong = false;
+
+            if (!isReplay && scoreScreenStats.LeaderboardPerformance is { NextProvider: not null } performance)
+            {
+                ConfirmSubmissions(performance, song.Name.Original, _cancellationToken.Token).Forget();
+            }
+        }
+
+        private async UniTask ConfirmSubmissions(LeaderboardPerformance performance, string songName, CancellationToken token)
+        {
+            const string keys = "Settings.Leaderboards";
+            var dialogs = DialogManager.Instance;
+            MessageDialog dialog = null;
+            using var registration = token.Register(() =>
+            {
+                performance.DiscardPending();
+                if (dialog != null && dialog.IsOpen)
+                {
+                    dialogs.ClearDialog();
+                }
+            });
+
+            while (performance.NextProvider is { } provider)
+            {
+                // Replay analysis can open its own dialog while the score screen initializes.
+                await UniTask.WaitUntil(() => !dialogs.IsDialogShowing, PlayerLoopTiming.LastUpdate, token);
+                dialog = dialogs.ShowMessage(Localize.Key(keys, "SharePerformance"),
+                    Localize.KeyFormat((keys, "SharePrompt"), songName, provider.AbsoluteUri));
+                dialog.Message.richText = false;
+                dialog.ClearButtons();
+                bool accepted = false;
+                dialog.AddDialogButton(keys + ".SkipProvider", MenuData.Colors.BrightButton, dialogs.ClearDialog);
+                dialog.AddDialogButton(keys + ".ShareOnce", MenuData.Colors.ConfirmButton, () =>
+                {
+                    accepted = true;
+                    dialogs.ClearDialog();
+                });
+                await dialog.WaitUntilClosed();
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+                performance.Resolve(provider, accepted, SettingsManager.Settings.Leaderboards);
+            }
         }
 
         private void OnDisable()

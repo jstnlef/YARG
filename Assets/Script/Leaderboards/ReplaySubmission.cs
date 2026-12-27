@@ -14,7 +14,7 @@ namespace YARG.Leaderboards
     // One attempt at one destination. Keep the original file buffers unchanged across retries.
     public sealed class ReplaySubmission
     {
-        internal const int MAX_REPLAY_BYTES = 32 * 1024 * 1024;
+        public const int MAX_REPLAY_BYTES = 32 * 1024 * 1024;
 
         public Uri Provider { get; }
         public Guid Key { get; }

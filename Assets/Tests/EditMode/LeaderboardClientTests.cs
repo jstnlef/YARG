@@ -624,7 +624,7 @@ namespace YARG.Tests.EditMode
             return response;
         }
 
-        private static byte[] RecordReplay(string directory, string scenario)
+        internal static byte[] RecordReplay(string directory, string scenario)
         {
             var song = LeaderboardBoardTests.Song(AvailableParts.Default);
             var hash = scenario == "different song" ? HashWrapper.FromString(new string('a', 40)) : Song;

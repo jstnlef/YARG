@@ -116,6 +116,7 @@ namespace YARG.Gameplay
             // Disable until everything's loaded
             enabled = false;
 
+            PrepareSubmissions();
             ApplySampleNormalization();
 
             YargLogger.LogFormatInfo("Loading song {0} - {1}", Song.Name, Song.Artist);
@@ -362,6 +363,7 @@ namespace YARG.Gameplay
                 Chart = Song.LoadChart();
                 if (Chart != null)
                 {
+                    CaptureScoringChart();
                     if (_censorshipEnabled)
                     {
                         Chart.ApplyCensorship();
