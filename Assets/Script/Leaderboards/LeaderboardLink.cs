@@ -40,11 +40,13 @@ namespace YARG.Leaderboards
             {
                 if (_submissions != value)
                 {
-                    bool keepSharing = PublishReplays && value != SubmissionMode.Off;
                     _submissions = value;
-                    PublicReplayConsentId = keepSharing ? Guid.NewGuid() : null;
-                    ConsentId = Guid.NewGuid();
-                    Changed?.Invoke();
+                    if (value == SubmissionMode.Off)
+                    {
+                        PublicReplayConsentId = null;
+                        ConsentId = Guid.NewGuid();
+                        Changed?.Invoke();
+                    }
                 }
             }
         }

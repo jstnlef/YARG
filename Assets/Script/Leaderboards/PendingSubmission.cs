@@ -30,6 +30,15 @@ namespace YARG.Leaderboards
         [JsonProperty] public DateTimeOffset RetryAfter { get; private set; }
         [JsonProperty] public string FailureCode { get; private set; }
 
+        [JsonProperty] public bool? SentPublishReplay { get; private set; }
+        [JsonProperty] public bool ManualRetryOnly { get; private set; }
+        [JsonProperty] public bool ConnectionFailed { get; private set; }
+
+        internal bool HasConsent(LeaderboardSettings settings) => Target.HasConsent(settings, Profiles, queued: true);
+
+        internal LeaderboardLink[] Links(LeaderboardSettings settings) => Profiles.Select((id, i) =>
+            Target.AccountIds[i] == null ? null : settings.FindLink(Target.Provider, id)).ToArray();
+
         internal bool Incomplete { get; private set; }
 
         private string _directory;
@@ -144,7 +153,8 @@ namespace YARG.Leaderboards
         {
             byte[] ReadFile(string name, int expected)
             {
-                if (!HasFile(name, expected))
+                // Preserve transient access errors. Only missing or truncated payloads are irrecoverable.
+                if (new FileInfo(Path.Combine(_directory, name)).Length != expected)
                 {
                     throw new InvalidDataException("Incomplete leaderboard submission.");
                 }
@@ -155,19 +165,39 @@ namespace YARG.Leaderboards
                 ReadFile("replay", ReplayLength), ReadFile("chart", ChartLength), GameVersion, Metadata);
         }
 
-        internal void Retry(TimeSpan? retryAfter, string failureCode)
+        internal void PrepareUpload(bool publishReplay)
         {
+            // A lost response or shutdown can leave the provider with a decision for this exact request.
+            SentPublishReplay = publishReplay;
+            SaveManifest();
+        }
+
+        internal void Hold(string failureCode)
+        {
+            FailureCode = failureCode;
+            ManualRetryOnly = true;
+            RetryAt = RetryAfter = default;
+            ConnectionFailed = false;
+            SaveManifest();
+        }
+
+        internal void Retry(TimeSpan? retryAfter, string failureCode, bool connectionFailed)
+        {
+            ManualRetryOnly = false;
+            ConnectionFailed = connectionFailed;
             var delay = TimeSpan.FromSeconds(15 * (1 << Math.Min(Failures, 6)));
             var now = DateTimeOffset.UtcNow;
-            RetryAfter = retryAfter switch
-            {
-                null => default,
-                { } value when value >= DateTimeOffset.MaxValue - now => DateTimeOffset.MaxValue,
-                { } value => now + value
-            };
+            // Bound a broken provider's Retry-After so it cannot silence the queue indefinitely.
+            var limit = TimeSpan.FromHours(24);
+            RetryAfter = retryAfter is { } value ? now + (value > limit ? limit : value) : default;
             RetryAt = RetryAfter > now + delay ? RetryAfter : now + delay;
             FailureCode = failureCode;
             Failures++;
+            SaveManifest();
+        }
+
+        private void SaveManifest()
+        {
             string temp = Manifest + ".tmp";
             File.WriteAllBytes(temp, Serialize());
             File.Replace(temp, Manifest, null);

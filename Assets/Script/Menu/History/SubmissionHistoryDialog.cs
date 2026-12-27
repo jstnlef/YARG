@@ -128,7 +128,7 @@ namespace YARG.Menu.History
             }
 
             Label(Summary(entry));
-            if (entry.State == SubmissionState.Retrying)
+            if (entry.State is SubmissionState.Retrying or SubmissionState.Failed)
             {
                 if (entry.Reason != null)
                 {

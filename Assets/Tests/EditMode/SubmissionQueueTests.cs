@@ -47,11 +47,14 @@ namespace YARG.Tests.EditMode
             Assert.AreEqual(0, _connections);
         }
 
-        private SubmissionQueue NewQueue()
+        private SubmissionQueue NewQueue(bool retry = false)
         {
             _handler = new Handler();
             _handler.Success(Uploads);
-            _handler.Success(ALLOWED);
+            if (!retry)
+            {
+                _handler.Success(ALLOWED);
+            }
             var queue = new SubmissionQueue(_root, _settings)
             {
                 Connect = (url, token) =>
@@ -96,18 +99,36 @@ namespace YARG.Tests.EditMode
             _settings = Reload(_settings);
             _queue = NewQueue();
             _handler.Responses.Clear();
-            _handler.Success(supportsPublishing ? Uploads.Replace("'supportsReplayUpload':true",
-                "'supportsReplayUpload':true,'supportsReplayPublishing':true") : Uploads);
+            string publishing = Uploads.Replace("'supportsReplayUpload':true",
+                "'supportsReplayUpload':true,'supportsReplayPublishing':true");
+            _handler.Success(supportsPublishing ? publishing : Uploads);
             _handler.Success(ALLOWED);
             _handler.Success(Receipt(REJECTED));
             string claims = null;
-            _handler.InspectUpload = async request =>
+            string first = null;
+            async Task Inspect(HttpRequestMessage request)
             {
                 var form = (MultipartFormDataContent) request.Content;
                 claims = await form.Single(p => p.Headers.ContentDisposition.Name.Trim('"') == "participants")
                     .ReadAsStringAsync();
-            };
+                if (first == null)
+                {
+                    first = claims;
+                    throw new HttpRequestException();
+                }
+            }
+            _handler.InspectUpload = Inspect;
             await Drain();
+            var pending = PendingSubmission.Load(_root).Single();
+            _queue = NewQueue(retry: true);
+            _handler.Responses.Clear();
+            _handler.Success(supportsPublishing ? Uploads : publishing);
+            _handler.Success(Receipt(REJECTED));
+            _handler.InspectUpload = Inspect;
+            await _queue.ProcessAsync(pending.RetryAt, CancellationToken.None);
+            Assert.IsEmpty(PendingSubmission.Load(_root));
+            Assert.AreEqual(2, _handler.Requests.Count);
+            Assert.AreEqual(first, claims);
             Assert.IsNotNull(claims);
             Assert.AreEqual(supportsPublishing ? 2 : 0, claims.Split(new[] { "\"publishReplay\":true" },
                 StringSplitOptions.None).Length - 1);
@@ -153,10 +174,112 @@ namespace YARG.Tests.EditMode
             Assert.AreEqual(1, _connections);
         }
 
+        [Test]
+        public async Task ApprovedAttemptKeepsGuestAndConsentAcrossPreferenceChanges()
+        {
+            _bob.Submissions = SubmissionMode.Automatic;
+            _alice.Submissions = SubmissionMode.Ask;
+            var guest = await _settings.LinkAsync(_profiles[1], Session(Provider, "guest", "guest-secret"));
+            guest.Submissions = SubmissionMode.Ask;
+            _settings.ForgetSession(guest);
+            _settings = Reload(_settings);
+            _queue = NewQueue();
+            Assert.AreEqual(SubmissionState.Queued, (await _queue.HistoryAsync(0, 1)).Single().State);
+            string claims = null;
+            _handler.InspectUpload = async request => claims = await request.Content.ReadAsStringAsync();
+            _handler.Success(Receipt(REJECTED));
+            await Drain();
+            Assert.AreEqual(SubmissionState.Completed, _updates.Last().State);
+            StringAssert.Contains("},null,{", claims);
+            StringAssert.DoesNotContain("guest", claims);
+        }
+
+        [TestCase("uploads")]
+        [TestCase("band")]
+        [TestCase("song")]
+        public async Task TemporaryUnavailabilityWaitsForFreshPreflight(string paused)
+        {
+            _handler.Responses.Clear();
+            _handler.Success(paused switch
+            {
+                "uploads" => Uploads.Replace("'supportsReplayUpload':true", "'supportsReplayUpload':false"),
+                "band" => Uploads.Replace("'supportsBand':true", "'supportsBand':false"),
+                _ => Uploads
+            });
+            _handler.Success("{'songEligible':true,'submissionAllowed':false,'sourceFamily':null,'reasonCode':'maintenance'}");
+            await Drain();
+            var item = PendingSubmission.Load(_root).Single();
+            Assert.IsNull(item.SentPublishReplay);
+            Assert.AreEqual(SubmissionState.Retrying, _updates.Last().State);
+            _queue = NewQueue();
+            _handler.Success(Receipt(REJECTED));
+            await _queue.ProcessAsync(item.RetryAt, CancellationToken.None);
+            Assert.AreEqual(SubmissionState.Completed, _updates.Last().State);
+            Assert.AreEqual(3, _handler.Requests.Count);
+        }
+
+        [Test]
+        public async Task AnIneligibleSongIsNeverUploaded()
+        {
+            _handler.Responses.Clear();
+            _handler.Success(Uploads);
+            _handler.Success("{'songEligible':false,'submissionAllowed':false,'sourceFamily':null,'reasonCode':'not_in_catalog'}");
+            await Drain();
+            Assert.AreEqual(SubmissionState.Declined, _updates.Last().State);
+            Assert.AreEqual(2, _handler.Requests.Count);
+        }
+
+        [Test]
+        public async Task AFailedUploadDoesNotDelayOtherAttemptsAtThisProvider()
+        {
+            var next = new ReplaySubmission(Provider, Guid.NewGuid(), Song, _submission.AccountIds,
+                new byte[] { 42 }, _submission.ScoringChart);
+            await _queue.EnqueueAsync(_profiles, _settings.CaptureTargets(_profiles).Single(), next);
+            var keys = new List<Guid>();
+            _handler.InspectUpload = request =>
+            {
+                var key = Guid.Parse(request.Headers.GetValues("Idempotency-Key").Single());
+                keys.Add(key);
+                if (key == _submission.Key)
+                {
+                    throw new HttpRequestException();
+                }
+                return Task.CompletedTask;
+            };
+            _handler.Success(Uploads);
+            _handler.Success(ALLOWED);
+            _handler.Success(Receipt(REJECTED));
+            await Drain();
+            CollectionAssert.AreEqual(new[] { _submission.Key, next.Key }, keys);
+            Assert.AreEqual(_submission.Key, PendingSubmission.Load(_root).Single().Key);
+            Assert.AreEqual(SubmissionState.Completed, (await _queue.HistoryAsync(0, 2)).Single(e => e.Key == next.Key).State);
+        }
+
+        [TestCase(500, "simulation_failed")]
+        [TestCase(422, "verification_limit")]
+        public async Task UndecidedVerificationWaitsForManualRetry(int status, string code)
+        {
+            _handler.Responses.Enqueue(new HttpResponseMessage((HttpStatusCode) status)
+            {
+                Content = new StringContent($"{{'status':{status},'code':'{code}','retryable':false}}")
+            });
+            await Drain();
+            _queue = NewQueue(retry: true);
+            await _queue.ProcessAsync(DateTimeOffset.UtcNow.AddDays(1), CancellationToken.None);
+            Assert.AreEqual(1, _connections);
+            var entry = (await _queue.HistoryAsync(0, 1)).Single();
+            Assert.AreEqual(SubmissionState.Failed, entry.State);
+            Assert.IsTrue(entry.CanRetry);
+            Assert.AreEqual(code, entry.Reason);
+            _handler.Success(Receipt(REJECTED));
+            _queue.RequestRetry(entry);
+            await Drain();
+            Assert.AreEqual(SubmissionState.Completed, _updates.Last().State);
+        }
+
         [TestCase("revoke")]
         [TestCase("relink")]
         [TestCase("move")]
-        [TestCase("guest")]
         public async Task ChangedConsentOrOwnershipDiscardsWithoutContactingTheProvider(string change)
         {
             switch (change)
@@ -171,9 +294,6 @@ namespace YARG.Tests.EditMode
                     break;
                 case "move":
                     _settings.Edit(Provider, new Uri("https://example.org/other/"), "Moved");
-                    break;
-                case "guest":
-                    (await _settings.LinkAsync(_profiles[1], Session(Provider, "guest"))).Submissions = SubmissionMode.Ask;
                     break;
             }
             await Drain();
@@ -223,7 +343,7 @@ namespace YARG.Tests.EditMode
             await Drain();
             Assert.AreEqual(SubmissionState.Retrying, _updates.Last().State);
             Assert.AreEqual(_submission.Key.ToString("D"), key);
-            _queue = NewQueue();
+            _queue = NewQueue(retry: true);
             await Drain();
             Assert.AreEqual(1, _connections);
             var item = PendingSubmission.Load(_root).Single();
@@ -401,7 +521,7 @@ namespace YARG.Tests.EditMode
             _handler.Responses.Enqueue(response);
             var stale = (await _queue.HistoryAsync(0, 1)).Single();
             await Drain();
-            _queue = NewQueue();
+            _queue = NewQueue(retry: true);
             var pending = (await _queue.HistoryAsync(0, 1)).Single();
             Assert.AreEqual(SubmissionState.Retrying, pending.State);
             Assert.AreEqual("provider_unavailable", pending.Reason);
@@ -419,9 +539,30 @@ namespace YARG.Tests.EditMode
             await Drain();
             Assert.AreEqual(providerDelay ? 1 : 2, _connections);
             Assert.AreEqual(providerDelay ? null : pending.Key.ToString("D"), key);
+            Assert.AreEqual(providerDelay ? SubmissionState.Retrying : SubmissionState.Completed, _updates.Last().State);
             _queue.RequestRetry(stale);
             await Drain();
             Assert.AreEqual(providerDelay ? 1 : 2, _connections);
+        }
+
+        [Test]
+        public async Task ProviderDelayIsBoundedAndAppliesToOtherAttempts()
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent(@"{'status':429,'code':'rate_limited','retryable':true}")
+            };
+            response.Headers.Add("Retry-After", "9999999");
+            _handler.Responses.Enqueue(response);
+            await Drain();
+            var next = new ReplaySubmission(Provider, Guid.NewGuid(), Song, _submission.AccountIds,
+                new byte[] { 42 }, _submission.ScoringChart);
+            await _queue.EnqueueAsync(_profiles, _settings.CaptureTargets(_profiles).Single(), next);
+            await Drain();
+            Assert.AreEqual(1, _connections);
+            var entries = await _queue.HistoryAsync(0, 2);
+            Assert.AreEqual(2, entries.Count);
+            Assert.IsTrue(entries.All(entry => !entry.CanRetry && entry.RetryAt <= DateTimeOffset.UtcNow.AddDays(1)));
         }
 
         [Test]
@@ -488,6 +629,7 @@ namespace YARG.Tests.EditMode
             var entry = (await _queue.HistoryAsync(0, 1)).Single();
             Assert.AreEqual(SubmissionState.Failed, entry.State);
             Assert.IsFalse(entry.CanRetry);
+            Assert.IsEmpty(PendingSubmission.Load(_root));
         }
     }
 }

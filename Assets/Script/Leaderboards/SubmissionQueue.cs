@@ -70,7 +70,7 @@ namespace YARG.Leaderboards
         public async Task<IReadOnlyList<SubmissionHistoryEntry>> HistoryAsync(int offset, int count)
         {
             var pending = await Task.Run(() => PendingSubmission.Load(_root, forHistory: true));
-            var delays = pending.Where(item => item.Target.IsCurrent(_settings, item.Profiles))
+            var delays = pending.Where(item => item.HasConsent(_settings))
                 .GroupBy(item => item.Target.Provider).ToDictionary(g => g.Key, g => g.Max(i => i.RetryAfter));
             var page = pending.OrderByDescending(item => item.CreatedAt).Skip(offset).Take(count)
                 .Select(item => SubmissionHistoryEntry.Pending(item, _settings,
@@ -131,25 +131,26 @@ namespace YARG.Leaderboards
             DateTimeOffset now, CancellationToken token)
         {
             // A manual retry can shorten local backoff, never a provider's Retry-After.
-            var current = items.Where(item => item.Target.IsCurrent(_settings, item.Profiles));
+            var current = items.Where(item => item.HasConsent(_settings));
             bool blocked = current.Any(item => item.RetryAfter > now);
-            bool waiting = current.Any(item => item.RetryAt > now);
-            foreach (var item in items)
+            bool offline = current.Any(item => item.ConnectionFailed && item.RetryAt > now);
+            foreach (var item in items.OrderBy(item => item.CreatedAt))
             {
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    if (!item.Target.IsCurrent(_settings, item.Profiles))
+                    if (!item.HasConsent(_settings))
                     {
                         Report(item.Key, SubmissionState.Skipped);
                         await Task.Run(item.Delete);
                     }
-                    else if (!blocked && (!waiting || requests.Contains(item.Key)))
+                    else if (!blocked && (requests.Contains(item.Key) ||
+                        (!offline && !item.ManualRetryOnly && item.RetryAt <= now)))
                     {
                         _uploading.Add(item.Key);
                         await SendAsync(item, token);
                         blocked = item.RetryAfter > now;
-                        waiting |= item.RetryAt > now;
+                        offline |= item.ConnectionFailed && item.RetryAt > now;
                     }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -172,7 +173,7 @@ namespace YARG.Leaderboards
         private async Task SendAsync(PendingSubmission item, CancellationToken token)
         {
             var target = item.Target;
-            var links = item.Profiles.Select(id => _settings.FindLink(target.Provider, id)).ToArray();
+            var links = item.Links(_settings);
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
             foreach (var link in links)
             {
@@ -183,6 +184,7 @@ namespace YARG.Leaderboards
             }
 
             bool contactingProvider = false;
+            bool connected = false;
             SubmissionHistoryEntry decision;
             try
             {
@@ -200,22 +202,33 @@ namespace YARG.Leaderboards
                     }
                 }
 
-                var submission = await Task.Run(item.Read, attempt.Token);
+                ReplaySubmission submission;
+                try
+                {
+                    submission = await Task.Run(item.Read, attempt.Token);
+                }
+                catch (Exception e) when (e is InvalidDataException or FileNotFoundException)
+                {
+                    Report(item.Key, SubmissionState.Failed);
+                    await Task.Run(() => item.Finish(new SubmissionHistoryEntry(item, SubmissionState.Failed)));
+                    return;
+                }
                 Report(item.Key, SubmissionState.Uploading);
                 contactingProvider = true;
                 using var client = await Connect(target.Provider, attempt.Token);
-                if (!target.IsCurrent(_settings, item.Profiles))
+                connected = true;
+                if (!item.HasConsent(_settings))
                 {
                     Report(item.Key, SubmissionState.Skipped);
                     return;
                 }
-                var receipt = await client.SubmitAsync(submission, sessions, attempt.Token, target.PublishReplay);
+                var receipt = await client.SubmitAsync(submission, sessions, attempt.Token, target.PublishReplay, item);
                 decision = new SubmissionHistoryEntry(item, SubmissionState.Completed, receipt: receipt);
                 Report(item.Key, SubmissionState.Completed, receipt);
             }
             catch (OperationCanceledException) when (attempt.IsCancellationRequested)
             {
-                Report(item.Key, target.IsCurrent(_settings, item.Profiles) ? SubmissionState.Queued : SubmissionState.Skipped);
+                Report(item.Key, item.HasConsent(_settings) ? SubmissionState.Queued : SubmissionState.Skipped);
                 return;
             }
             catch (ProviderException e) when (e.Status == HttpStatusCode.Unauthorized)
@@ -234,21 +247,33 @@ namespace YARG.Leaderboards
                 return;
             }
             catch (Exception e) when (contactingProvider &&
-                e is HttpRequestException or IOException or TimeoutException or InvalidDataException or ProviderException { Retryable: true })
-            {
-                var error = e as ProviderException;
-                await Task.Run(() => item.Retry(error?.RetryAfter, error?.Code));
-                Report(item.Key, SubmissionState.Retrying);
-                return;
-            }
-            catch (Exception e) when (e is ProviderException or SubmissionUnavailableException or NotSupportedException)
+                e is HttpRequestException or IOException or TimeoutException or InvalidDataException or NotSupportedException
+                    or SubmissionUnavailableException { Status: { SongEligible: true } }
+                    or ProviderException { Retryable: true } or ProviderException { Code: "replay_upload_disabled" })
             {
                 string reason = e switch
                 {
                     ProviderException error => error.Code,
                     SubmissionUnavailableException error => error.Status.ReasonCode,
-                    _ => "submission_unsupported"
+                    NotSupportedException => "submission_unsupported",
+                    _ => null
                 };
+                bool offline = !connected && e is HttpRequestException or IOException or TimeoutException;
+                await Task.Run(() => item.Retry((e as ProviderException)?.RetryAfter, reason, offline));
+                Report(item.Key, SubmissionState.Retrying, reason: reason);
+                return;
+            }
+            catch (ProviderException e) when (e.Status == HttpStatusCode.InternalServerError ||
+                e.Code is "verification_limit" or "eligibility_unresolved")
+            {
+                // Verification ended without a decision. Keep the files for an explicit retry after a fix.
+                await Task.Run(() => item.Hold(e.Code));
+                Report(item.Key, SubmissionState.Failed, reason: e.Code);
+                return;
+            }
+            catch (Exception e) when (e is ProviderException or SubmissionUnavailableException)
+            {
+                string reason = e is ProviderException error ? error.Code : ((SubmissionUnavailableException) e).Status.ReasonCode;
                 decision = new SubmissionHistoryEntry(item, SubmissionState.Declined, reason);
                 Report(item.Key, SubmissionState.Declined, reason: reason);
                 YargLogger.LogInfo("The provider declined the leaderboard submission. The score remains local.");

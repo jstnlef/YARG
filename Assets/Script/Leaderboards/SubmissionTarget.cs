@@ -27,17 +27,28 @@ namespace YARG.Leaderboards
 
         public bool IsCurrent(LeaderboardSettings settings, IReadOnlyList<Guid> profiles)
         {
+            // A change before approval must never turn a prompt into automatic sharing.
+            return settings.GetSubmissionMode(Provider, profiles) == Mode &&
+                HasConsent(settings, profiles, queued: false);
+        }
+
+        internal bool HasConsent(LeaderboardSettings settings, IReadOnlyList<Guid> profiles, bool queued)
+        {
             if (Mode is not (SubmissionMode.Ask or SubmissionMode.Automatic) ||
-                profiles.Count != AccountIds.Count || profiles.Count != ConsentIds.Count ||
-                settings.GetSubmissionMode(Provider, profiles) != Mode)
+                profiles.Count != AccountIds.Count || profiles.Count != ConsentIds.Count)
             {
                 return false;
             }
             for (int i = 0; i < profiles.Count; i++)
             {
+                // An approved guest slot stays anonymous even if the person later links an account.
+                if (queued && AccountIds[i] == null && ConsentIds[i] == null && !PublishReplay)
+                {
+                    continue;
+                }
                 var link = settings.FindLink(Provider, profiles[i]);
-                if (link?.Account.AccountId != AccountIds[i] || link?.ConsentFor(PublishReplay) != ConsentIds[i] ||
-                    (PublishReplay && link?.PublishReplays != true))
+                if (link?.Submissions == SubmissionMode.Off || link?.Account.AccountId != AccountIds[i] ||
+                    link?.ConsentFor(PublishReplay) != ConsentIds[i] || (PublishReplay && link?.PublishReplays != true))
                 {
                     return false;
                 }

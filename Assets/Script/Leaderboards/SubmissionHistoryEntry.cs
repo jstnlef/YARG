@@ -42,7 +42,7 @@ namespace YARG.Leaderboards
             DateTimeOffset providerDelay, bool uploading)
         {
             var state = SubmissionState.Queued;
-            if (!item.Target.IsCurrent(settings, item.Profiles))
+            if (!item.HasConsent(settings))
             {
                 state = SubmissionState.Skipped;
             }
@@ -54,9 +54,13 @@ namespace YARG.Leaderboards
             {
                 state = SubmissionState.Uploading;
             }
-            else if (item.Profiles.Any(id => settings.FindLink(item.Target.Provider, id)?.RequiresSignIn == true))
+            else if (item.Links(settings).Any(link => link?.RequiresSignIn == true))
             {
                 state = SubmissionState.SignInRequired;
+            }
+            else if (item.ManualRetryOnly)
+            {
+                state = SubmissionState.Failed;
             }
             else if (item.Failures > 0 || providerDelay > DateTimeOffset.UtcNow)
             {
@@ -66,7 +70,8 @@ namespace YARG.Leaderboards
             return new SubmissionHistoryEntry(item, state, item.FailureCode)
             {
                 RetryAt = item.RetryAt > providerDelay ? item.RetryAt : providerDelay,
-                CanRetry = state is SubmissionState.Queued or SubmissionState.Retrying && providerDelay <= DateTimeOffset.UtcNow
+                CanRetry = providerDelay <= DateTimeOffset.UtcNow &&
+                    (state is SubmissionState.Queued or SubmissionState.Retrying || state == SubmissionState.Failed && !item.Incomplete)
             };
         }
 
@@ -86,7 +91,7 @@ namespace YARG.Leaderboards
                     entry = JsonConvert.DeserializeObject<SubmissionHistoryEntry>(File.ReadAllText(path),
                         new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
                     if (entry == null || !entry.Provider.IsAbsoluteUri || entry.SongHash.Length != 2 * HashWrapper.HASH_SIZE_IN_BYTES ||
-                        !entry.SongHash.All(Uri.IsHexDigit) || entry.State is not (SubmissionState.Completed or SubmissionState.Declined) ||
+                        !entry.SongHash.All(Uri.IsHexDigit) || entry.State is not (SubmissionState.Completed or SubmissionState.Declined or SubmissionState.Failed) ||
                         entry.State == SubmissionState.Completed && (entry.Results is not { Count: > 0 } ||
                             entry.Results.Any(result => !result.IsValid())))
                     {

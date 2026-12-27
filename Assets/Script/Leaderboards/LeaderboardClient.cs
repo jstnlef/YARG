@@ -182,8 +182,13 @@ namespace YARG.Leaderboards
             SendAsync<object>(HttpMethod.Post, "user/logout", cancellationToken,
                 session: session ?? throw new ArgumentNullException(nameof(session)));
 
-        public async Task<SubmissionReceipt> SubmitAsync(ReplaySubmission submission,
-            IReadOnlyList<LeaderboardSession> sessions, CancellationToken cancellationToken = default, bool publishReplay = false)
+        public Task<SubmissionReceipt> SubmitAsync(ReplaySubmission submission,
+            IReadOnlyList<LeaderboardSession> sessions, CancellationToken cancellationToken = default, bool publishReplay = false) =>
+            SubmitAsync(submission, sessions, cancellationToken, publishReplay, null);
+
+        internal async Task<SubmissionReceipt> SubmitAsync(ReplaySubmission submission,
+            IReadOnlyList<LeaderboardSession> sessions, CancellationToken cancellationToken, bool publishReplay,
+            PendingSubmission pending)
         {
             if (submission == null || submission.Provider != BaseAddress)
             {
@@ -195,11 +200,20 @@ namespace YARG.Leaderboards
                 throw new NotSupportedException("This provider does not support the requested submission.");
             }
 
-            using var request = submission.CreateRequest(sessions, publishReplay && Provider.SupportsReplayPublishing);
-            var status = await GetSongStatusAsync(submission.SongHash, cancellationToken).ConfigureAwait(false);
-            if (!status.SubmissionAllowed)
+            bool publish = publishReplay && (pending?.SentPublishReplay ?? Provider.SupportsReplayPublishing);
+            using var request = submission.CreateRequest(sessions, publish);
+            // Only preflight a new attempt. A retry may need a receipt for a song that has since left the catalog.
+            if (pending?.SentPublishReplay == null)
             {
-                throw new SubmissionUnavailableException(status);
+                var status = await GetSongStatusAsync(submission.SongHash, cancellationToken).ConfigureAwait(false);
+                if (!status.SubmissionAllowed)
+                {
+                    throw new SubmissionUnavailableException(status);
+                }
+                if (pending != null)
+                {
+                    await Task.Run(() => pending.PrepareUpload(publish), cancellationToken).ConfigureAwait(false);
+                }
             }
 
             // Sharing may have been revoked while the eligibility check was in flight.
