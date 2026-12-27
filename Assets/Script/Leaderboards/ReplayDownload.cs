@@ -15,7 +15,7 @@ namespace YARG.Leaderboards
             RequireCurrentVersions = true,
             Limits = new ReplayReadLimits
             {
-                MaxFileBytes = 32 * 1024 * 1024,
+                MaxFileBytes = ReplaySubmission.MAX_REPLAY_BYTES,
                 MaxHeaderBytes = 1024 * 1024,
                 MaxStringBytes = 1024 * 1024,
                 MaxPlayers = 32,

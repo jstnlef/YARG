@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 
@@ -36,6 +37,18 @@ namespace YARG.Leaderboards
         public DateTimeOffset ExpiresAt { get; }
         public bool IsExpired => ExpiresAt <= DateTimeOffset.UtcNow;
         [JsonIgnore] internal string Token { get; }
+
+        internal void ValidateFor(Uri provider)
+        {
+            if (Provider != provider)
+            {
+                throw new ArgumentException("The session does not belong to this provider.");
+            }
+            if (IsExpired)
+            {
+                throw new ProviderException(HttpStatusCode.Unauthorized, "session_expired", false);
+            }
+        }
 
         internal LeaderboardSession(Uri provider, PlayerAccount account, DateTimeOffset expiresAt, string token)
         {

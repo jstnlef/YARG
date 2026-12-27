@@ -1,25 +1,44 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http.Headers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using YARG.Core.Song;
 
 namespace YARG.Leaderboards
 {
+    public sealed class SubmissionUnavailableException : InvalidOperationException
+    {
+        public SongStatus Status { get; }
+
+        internal SubmissionUnavailableException(SongStatus status) : base("Submissions are unavailable for this song.")
+        {
+            Status = status;
+        }
+    }
+
     public sealed class ProviderException : Exception
     {
         public HttpStatusCode Status { get; }
         public string Code { get; }
         public bool Retryable { get; }
 
-        internal ProviderException(HttpStatusCode status, string code, bool retryable)
+        public IReadOnlyDictionary<string, string[]> Errors { get; }
+        public TimeSpan? RetryAfter { get; }
+
+        internal ProviderException(HttpStatusCode status, string code, bool retryable,
+            IReadOnlyDictionary<string, string[]> errors = null, RetryConditionHeaderValue retryAfter = null)
             : base($"Leaderboard provider returned {(int) status} ({code}).")
         {
             Status = status;
             Code = code;
             Retryable = retryable;
+            Errors = errors ?? new Dictionary<string, string[]>();
+            var delay = retryAfter?.Delta ?? (retryAfter?.Date - DateTimeOffset.UtcNow);
+            RetryAfter = delay < TimeSpan.Zero ? TimeSpan.Zero : delay;
         }
     }
 
@@ -33,9 +52,10 @@ namespace YARG.Leaderboards
             [JsonRequired] public int Status { get; set; }
             [JsonRequired] public string Code { get; set; }
             [JsonRequired] public bool Retryable { get; set; }
+            public Dictionary<string, string[]> Errors { get; set; }
         }
 
-        public static T Parse(HttpStatusCode status, string body)
+        public static T Parse(HttpStatusCode status, string body, RetryConditionHeaderValue retryAfter = null)
         {
             try
             {
@@ -66,7 +86,7 @@ namespace YARG.Leaderboards
                     {
                         throw new InvalidDataException("Invalid provider error.");
                     }
-                    throw new ProviderException(status, error.Code, error.Retryable);
+                    throw new ProviderException(status, error.Code, error.Retryable, error.Errors, retryAfter);
                 }
                 var result = json.ToObject<ProviderResponse<T>>(serializer);
                 return result.Success ? result.Data : throw new InvalidDataException("Expected a successful provider response.");

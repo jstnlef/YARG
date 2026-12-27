@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -21,13 +22,15 @@ namespace YARG.Leaderboards
     {
         private const int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
         private readonly HttpClient _http;
+        private readonly TimeSpan _timeout;
 
         public Uri BaseAddress => _http.BaseAddress;
         public ProviderInfo Provider { get; private set; }
 
         private LeaderboardClient(Uri address, HttpMessageHandler handler, TimeSpan timeout)
         {
-            _http = CreateClient(address, handler, timeout);
+            _timeout = timeout;
+            _http = CreateClient(address, handler, Timeout.InfiniteTimeSpan);
         }
 
         internal static HttpClient CreateClient(Uri baseAddress, HttpMessageHandler handler, TimeSpan timeout)
@@ -179,6 +182,33 @@ namespace YARG.Leaderboards
             SendAsync<object>(HttpMethod.Post, "user/logout", cancellationToken,
                 session: session ?? throw new ArgumentNullException(nameof(session)));
 
+        public async Task<SubmissionReceipt> SubmitAsync(ReplaySubmission submission,
+            IReadOnlyList<LeaderboardSession> sessions, CancellationToken cancellationToken = default)
+        {
+            if (submission == null || submission.Provider != BaseAddress)
+            {
+                throw new ArgumentException("Expected a submission for this provider.", nameof(submission));
+            }
+            if (!Provider.SupportsAccounts || !Provider.SupportsReplayUpload ||
+                (submission.AccountIds.Count > 1 && !Provider.SupportsBand))
+            {
+                throw new NotSupportedException("This provider does not support the requested submission.");
+            }
+
+            using var request = submission.CreateRequest(sessions);
+            var status = await GetSongStatusAsync(submission.SongHash, cancellationToken).ConfigureAwait(false);
+            if (!status.SubmissionAllowed)
+            {
+                throw new SubmissionUnavailableException(status);
+            }
+
+            // Verification alone can take up to 30 seconds in the pilot.
+            var receipt = await SendAsync<SubmissionReceipt>(request, TimeSpan.FromSeconds(60), cancellationToken)
+                .ConfigureAwait(false);
+            receipt.Validate(submission, Provider);
+            return receipt;
+        }
+
         private Task<T> GetAsync<T>(string path, CancellationToken cancellationToken) =>
             SendAsync<T>(HttpMethod.Get, path, cancellationToken);
 
@@ -192,38 +222,42 @@ namespace YARG.Leaderboards
             }
             if (session != null)
             {
-                if (!Provider.SupportsAccounts || session.Provider != BaseAddress)
+                if (!Provider.SupportsAccounts)
                 {
                     throw new ArgumentException("The session does not belong to this provider.", nameof(session));
                 }
-                if (session.IsExpired)
-                {
-                    throw new ProviderException(HttpStatusCode.Unauthorized, "session_expired", false);
-                }
+                session.ValidateFor(BaseAddress);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
             }
+            return await SendAsync<T>(request, _timeout, cancellationToken, path == "user/logout").ConfigureAwait(false);
+        }
+
+        private async Task<T> SendAsync<T>(HttpRequestMessage request, TimeSpan timeout, CancellationToken cancellationToken,
+            bool logout = false)
+        {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(_http.Timeout);
+            deadline.CancelAfter(timeout);
             try
             {
                 using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
                     .ConfigureAwait(false);
-                if (path == "user/logout" && response.IsSuccessStatusCode)
+                var expected = logout ? HttpStatusCode.NoContent : HttpStatusCode.OK;
+                if (response.StatusCode != expected && (int) response.StatusCode < 400)
                 {
-                    if (response.StatusCode != HttpStatusCode.NoContent)
-                    {
-                        throw new InvalidDataException("Expected a no-content logout response.");
-                    }
+                    throw new InvalidDataException("Unexpected provider response status.");
+                }
+                if (response.StatusCode == HttpStatusCode.NoContent)
+                {
                     return default;
                 }
-                if (response.Content == null || (int) response.StatusCode is >= 300 and < 400)
+                if (response.Content == null)
                 {
-                    throw new InvalidDataException("Expected a provider response without redirects.");
+                    throw new InvalidDataException("Missing provider response body.");
                 }
                 using var body = new MemoryStream();
                 await CopyBodyAsync(response.Content, body, MAX_RESPONSE_BYTES, deadline.Token).ConfigureAwait(false);
                 string json = Encoding.UTF8.GetString(body.GetBuffer(), 0, (int) body.Length);
-                return ProviderResponse<T>.Parse(response.StatusCode, json);
+                return ProviderResponse<T>.Parse(response.StatusCode, json, response.Headers.RetryAfter);
             }
             catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
             {

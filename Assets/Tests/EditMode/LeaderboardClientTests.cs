@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -44,6 +45,7 @@ namespace YARG.Tests.EditMode
             public readonly Queue<(string Path, string Bearer, string Json)> Posts = new();
             public readonly List<Uri> Requests = new();
             public readonly Queue<HttpResponseMessage> Responses = new();
+            public Func<HttpRequestMessage, Task> InspectUpload;
 
             public void Success(string data)
             {
@@ -55,7 +57,16 @@ namespace YARG.Tests.EditMode
 
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
             {
-                if (request.Method == HttpMethod.Post)
+                if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath == "/yarg/api/submissions")
+                {
+                    Assert.IsNull(request.Headers.Authorization);
+                    Assert.IsEmpty(request.RequestUri.Query);
+                    if (InspectUpload != null)
+                    {
+                        await InspectUpload(request);
+                    }
+                }
+                else if (request.Method == HttpMethod.Post)
                 {
                     var expected = Posts.Dequeue();
                     Assert.AreEqual("/yarg/api/user/" + expected.Path, request.RequestUri.AbsolutePath);
@@ -109,6 +120,171 @@ namespace YARG.Tests.EditMode
         private static LeaderboardSession Session(LeaderboardClient client) =>
             new(client.BaseAddress, ProviderResponse<PlayerAccount>.Parse(HttpStatusCode.OK,
                 "{'success':true,'data':" + ACCOUNT + "}"), DateTimeOffset.UtcNow.AddHours(1), "test-token");
+
+        private static readonly string Uploads = Accounts.Replace("'supportsReplayUpload':false", "'supportsReplayUpload':true");
+        private const string ALLOWED = "{'songEligible':true,'submissionAllowed':true,'sourceFamily':null,'reasonCode':null}";
+        private const string REJECTED = "{'slot':null,'outcome':'rejected','reasons':['provider_rule']}";
+        private const string CREDIT = "{'slot':1,'outcome':'credited','personalBest':false,'standing':" + SOLO + "}";
+
+        private static string Receipt(string results) =>
+            $"{{'submissionId':'s1','songHash':'{HASH}','results':[{results}]}}";
+
+        private static ReplaySubmission Attempt(params string[] accounts) =>
+            new(Address, Guid.NewGuid(), Song, accounts, new byte[] { 1 }, new byte[] { 2 });
+
+        [Test]
+        public async Task UploadSendsOnlyTheSelectedFilesAndClaimsAndPreservesMixedDecisions()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, Uploads.Replace("'supportsLeaderboardRead':true", "'supportsLeaderboardRead':false"));
+            var replay = new byte[] { 0, 10, 255 };
+            var chart = new byte[] { 9, 128 };
+            var ids = new[] { "p1", null };
+            var attempt = new ReplaySubmission(Address, Guid.NewGuid(), Song, ids, replay, chart,
+                "v1", new SongDisplayMetadata { Album = "Étude" });
+            ids[0] = "changed";
+            handler.InspectUpload = async request =>
+            {
+                Assert.AreEqual(attempt.Key.ToString("D"), request.Headers.GetValues("Idempotency-Key").Single());
+                var form = (MultipartFormDataContent) request.Content;
+                Assert.AreEqual("multipart/form-data", form.Headers.ContentType.MediaType);
+                var parts = form.ToDictionary(part => part.Headers.ContentDisposition.Name.Trim('"'));
+                CollectionAssert.AreEquivalent(new[] { "replayFile", "scoringChart", "participants", "gameVersion", "songMetadata" }, parts.Keys);
+                Assert.AreEqual("application/json", parts["participants"].Headers.ContentType.MediaType);
+                Assert.AreEqual("[{\"accountId\":\"p1\",\"token\":\"test-token\"},null]", await parts["participants"].ReadAsStringAsync());
+                Assert.AreEqual("v1", await parts["gameVersion"].ReadAsStringAsync());
+                StringAssert.Contains("Étude", await parts["songMetadata"].ReadAsStringAsync());
+                CollectionAssert.AreEqual(replay, await parts["replayFile"].ReadAsByteArrayAsync());
+                CollectionAssert.AreEqual(chart, await parts["scoringChart"].ReadAsByteArrayAsync());
+            };
+            handler.Success(ALLOWED);
+            handler.Success(Receipt(CREDIT + "," + REJECTED));
+            var receipt = await client.SubmitAsync(attempt, new[] { Session(client), null });
+            Assert.AreEqual($"/yarg/api/songs/{HASH}/status", handler.Requests[1].PathAndQuery);
+            Assert.AreEqual(1, receipt.Results[0].Slot);
+            Assert.AreEqual("p1", receipt.Results[0].Standing.Slots.Single().AccountId);
+            Assert.IsFalse(receipt.Results[0].PersonalBest.Value);
+            Assert.IsNull(receipt.Results[1].Slot);
+            Assert.AreEqual("provider_rule", receipt.Results[1].Reasons.Single());
+        }
+
+        [Test]
+        public async Task SubmissionChecksScopeAndEligibilityBeforeSendingAnyFilesOrTokens()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, Uploads);
+            var attempt = Attempt("p1", null);
+            var session = Session(client);
+            var slots = new[] { session, null };
+            using var disabled = await Connect(new Handler(), Accounts);
+            using var soloOnly = await Connect(new Handler(), Uploads.Replace("'supportsBand':true", "'supportsBand':false"));
+            Assert.ThrowsAsync<NotSupportedException>(() => disabled.SubmitAsync(attempt, slots));
+            Assert.ThrowsAsync<NotSupportedException>(() => soloOnly.SubmitAsync(attempt, slots));
+            var other = new LeaderboardSession(new Uri(Address, "/other/"), session.Account, session.ExpiresAt, "foreign");
+            var foreign = new ReplaySubmission(other.Provider, attempt.Key, Song, attempt.AccountIds,
+                new byte[] { 1 }, new byte[] { 2 });
+            Assert.ThrowsAsync<ArgumentException>(() => client.SubmitAsync(foreign, new[] { other, null }));
+            Assert.ThrowsAsync<ArgumentException>(() => client.SubmitAsync(attempt, new[] { other, null }));
+            Assert.ThrowsAsync<ArgumentException>(() => client.SubmitAsync(attempt, new[] { null, session }));
+            Assert.ThrowsAsync<ArgumentException>(() => client.SubmitAsync(Attempt("p2", null), slots));
+            Assert.ThrowsAsync<ArgumentException>(() => client.SubmitAsync(Attempt("p1"), slots));
+            Assert.AreEqual(1, handler.Requests.Count);
+            handler.Success("{'songEligible':false,'submissionAllowed':false,'sourceFamily':null,'reasonCode':'unknown_song'}");
+            var error = Assert.ThrowsAsync<SubmissionUnavailableException>(() => client.SubmitAsync(attempt, slots));
+            Assert.AreEqual("unknown_song", error.Status.ReasonCode);
+            Assert.AreEqual(2, handler.Requests.Count);
+        }
+
+        [Test]
+        public async Task SubmissionPreservesFieldErrorsAndRetryDelaysWithoutRetrying()
+        {
+            var handler = new Handler();
+            using var client = await Connect(handler, Uploads);
+            var attempt = Attempt("p1");
+            var slots = new[] { Session(client) };
+            handler.Success(ALLOWED);
+            handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent(@"{'status':401,'code':'session_expired','retryable':false,
+                    'errors':{'participants[0].token':['session_expired']}}")
+            });
+            var error = Assert.ThrowsAsync<ProviderException>(() => client.SubmitAsync(attempt, slots));
+            Assert.AreEqual("session_expired", error.Errors["participants[0].token"].Single());
+            Assert.IsFalse(error.Retryable);
+            handler.Success(ALLOWED);
+            var busy = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            {
+                Content = new StringContent(@"{'status':503,'code':'submission_in_progress','retryable':true}")
+            };
+            busy.Headers.Add("Retry-After", "12");
+            handler.Responses.Enqueue(busy);
+            error = Assert.ThrowsAsync<ProviderException>(() => client.SubmitAsync(attempt, slots));
+            Assert.IsTrue(error.Retryable);
+            Assert.AreEqual(TimeSpan.FromSeconds(12), error.RetryAfter);
+            Assert.AreEqual(5, handler.Requests.Count);
+        }
+
+        [Test]
+        public async Task ReceiptsRequireUniqueTargetsAndAuthenticatedOwners()
+        {
+            using var client = await Connect(new Handler(), Uploads);
+            var band = Attempt("p1", null);
+            void Validate(string data, ReplaySubmission attempt)
+            {
+                var receipt = ProviderResponse<SubmissionReceipt>.Parse(HttpStatusCode.OK, "{'success':true,'data':" + data + "}");
+                receipt.Validate(attempt, client.Provider);
+            }
+
+            string earlierBest = CREDIT.Replace("'slot':1", "'slot':null").Replace(PLAYER, GUEST + "," + PLAYER);
+            Validate(Receipt(earlierBest), band);
+            Assert.Throws<InvalidDataException>(() => Validate(Receipt(REJECTED), Attempt("p1")));
+            Assert.Throws<InvalidDataException>(() => Validate(Receipt(REJECTED).Replace(HASH, new string('0', 40)), band));
+            foreach (string result in new[] { "", "null", CREDIT + "," + CREDIT, REJECTED + "," + REJECTED,
+                CREDIT.Replace("'slot':1", "'slot':2"), CREDIT.Replace("p1", "other"), CREDIT.Replace("'slot':1,", ""),
+                CREDIT.Replace("credited", "pending"), CREDIT.Replace("false", "null"), CREDIT.Replace(HASH, new string('0', 40)),
+                REJECTED.Replace("'provider_rule'", ""), REJECTED.Replace("null", "0,'personalBest':true"),
+                earlierBest.Replace(GUEST, PLAYER) })
+            {
+                Assert.Throws<InvalidDataException>(() => Validate(Receipt(result), band), result);
+            }
+        }
+
+        [Test]
+        public async Task SongMetadataOmitsLocalFoldersAndOversizedLabels()
+        {
+            var song = LeaderboardBoardTests.Song(AvailableParts.Default);
+            ProductionObjects.SetMember(song, "_playlist", new SortString("Private folder"));
+            ProductionObjects.SetMember(song, "_metadata", SongMetadata.Default);
+            ProductionObjects.SetMember(song, "_rawGenre", SortString.Empty);
+            ProductionObjects.SetMember(song, "_album", new SortString("An album"));
+            var metadata = SongDisplayMetadata.FromSong(song);
+            Assert.AreEqual("An album", metadata.Album);
+            Assert.IsNull(metadata.Year);
+            Assert.IsNull(metadata.Playlist);
+            Assert.AreEqual("Set one", SongDisplayMetadata.FromSong(song, "Set one").Playlist);
+
+            metadata.Album = new string('é', 4096);
+            var bytes = new byte[] { 1 };
+            var attempt = new ReplaySubmission(Address, Guid.NewGuid(), Song, new[] { "p1" }, bytes, bytes, metadata: metadata);
+            using var client = await Connect(new Handler(), Uploads);
+            using var request = attempt.CreateRequest(new[] { Session(client) });
+            var form = (MultipartFormDataContent) request.Content;
+            CollectionAssert.AreEquivalent(new[] { "participants", "replayFile", "scoringChart" },
+                form.Select(part => part.Headers.ContentDisposition.Name.Trim('"')));
+        }
+
+        [Test]
+        public void AttemptsRequireUniqueAccountsAndBoundedInputs()
+        {
+            Assert.Throws<ArgumentException>(() => Attempt(null, null));
+            Assert.Throws<ArgumentException>(() => Attempt("p1", "p1"));
+            Assert.Throws<ArgumentOutOfRangeException>(() => Attempt(new string[33]));
+            var file = new byte[] { 1 };
+            var ids = new[] { "p1" };
+            Assert.Throws<ArgumentException>(() => new ReplaySubmission(Address, Guid.Empty, Song, ids, file, file));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new ReplaySubmission(Address, Guid.NewGuid(), Song, ids, file, Array.Empty<byte>()));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new ReplaySubmission(Address, Guid.NewGuid(), Song, ids, file, file, new string('é', 513)));
+        }
 
         [Test]
         public async Task PersonalSummaryPreservesMixedBoardOrderFiltersAndCursors()
