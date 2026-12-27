@@ -67,11 +67,45 @@ namespace YARG.Menu.Dialogs
             {
                 status = Localize.KeyFormat((KEYS, "RenewAccount"), status);
             }
+            if (link != null)
+            {
+                status += " • " + Localize.Key(KEYS, "Submit" + link.Submissions);
+            }
             list.AddListButton($"{label} • {status}", () =>
             {
                 Dialogs.ClearDialog();
                 ManageAsync(provider, profile, link).Forget();
             }, closeOnClick: false).Text.richText = false;
+        }
+
+        private static void AddSubmissionButton(MessageDialog dialog, YargProfile profile, LeaderboardLink link)
+        {
+            dialog.AddDialogButton(KEYS + ".Submissions", MenuData.Colors.BrightButton, () =>
+            {
+                Dialogs.ClearDialog();
+                string current = Localize.Key(KEYS, "Submit" + link.Submissions);
+                string message = Localize.KeyFormat((KEYS, "SubmissionConsent"), link.Account.DisplayName,
+                    link.Provider.AbsoluteUri, current);
+                var choices = Dialogs.ShowMessage(profile.Name, message);
+                choices.Title.richText = choices.Message.richText = false;
+                AddChoice(SubmissionMode.Off);
+                AddChoice(SubmissionMode.Ask);
+                AddChoice(SubmissionMode.Automatic);
+
+                void AddChoice(SubmissionMode mode)
+                {
+                    if (link.Submissions == mode)
+                    {
+                        return;
+                    }
+                    choices.AddDialogButton(KEYS + ".Submit" + mode, MenuData.Colors.BrightButton, () =>
+                    {
+                        link.Submissions = mode;
+                        SettingsManager.SaveSettings();
+                        Dialogs.ClearDialog();
+                    });
+                }
+            });
         }
 
         private static async UniTask ManageAsync(Uri provider, YargProfile profile, LeaderboardLink link)
@@ -94,6 +128,11 @@ namespace YARG.Menu.Dialogs
                 }
             }
 
+            // Consent is local and can be revoked even when a provider is unreachable.
+            if (link != null)
+            {
+                AddSubmissionButton(dialog, profile, link);
+            }
             if (GlobalVariables.OfflineMode)
             {
                 ShowUnavailable(Localize.Key(KEYS, "OfflineMode"));
@@ -250,6 +289,7 @@ namespace YARG.Menu.Dialogs
                         }
                         var result = Dialogs.ShowMessage(profile.Name, message);
                         result.Title.richText = result.Message.richText = false;
+                        AddSubmissionButton(result, profile, link);
                     }
                 }
                 catch (OperationCanceledException) when (!form.IsOpen)

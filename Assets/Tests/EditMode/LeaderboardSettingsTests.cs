@@ -203,6 +203,89 @@ namespace YARG.Tests.EditMode
         }
 
         [Test]
+        public async Task SubmissionsAreOptInPerProfileAndDestinationIndependentOfBrowsing()
+        {
+            var settings = new LeaderboardSettings { Tokens = new Tokens() };
+            settings.Add(First, "One");
+            settings.Add(Second, "Two");
+            settings.SetEnabled(First, true);
+            var alice = Guid.NewGuid();
+            var bob = Guid.NewGuid();
+            var link = await settings.LinkAsync(alice, Session(First, "a"));
+            await settings.LinkAsync(bob, Session(First, "b"));
+            var other = await settings.LinkAsync(alice, Session(Second, "a"));
+            Assert.AreEqual(SubmissionMode.Off, settings.GetSubmissionMode(First, new[] { alice }));
+            link.Submissions = SubmissionMode.Automatic;
+            other.Submissions = SubmissionMode.Ask;
+            settings.SetEnabled(First, false);
+            settings.Edit(First, First, "Renamed");
+            settings = Reload(settings);
+            Assert.IsEmpty(settings.EnabledProviders);
+            Assert.AreEqual(SubmissionMode.Automatic, settings.GetSubmissionMode(First, new[] { alice }));
+            Assert.AreEqual(SubmissionMode.Ask, settings.GetSubmissionMode(Second, new[] { alice }));
+            Assert.AreEqual(SubmissionMode.Off, settings.GetSubmissionMode(First, new[] { bob }));
+            Assert.AreEqual(SubmissionMode.Off, Reload(settings, "Automatic", "Unknown")
+                .FindLink(First, alice).Submissions);
+        }
+
+        [Test]
+        public async Task RenewalKeepsTheCurrentConsentButRelinkingOrMovingProvidersResetsIt()
+        {
+            var store = new Tokens();
+            var settings = new LeaderboardSettings { Tokens = store };
+            settings.Add(First, "One");
+            var id = Guid.NewGuid();
+            var link = await settings.LinkAsync(id, Session(First, "a"));
+            link.Submissions = SubmissionMode.Automatic;
+            settings.ForgetSession(link);
+            settings = Reload(settings);
+            link = settings.FindLink(First, id);
+            Assert.IsTrue(link.RequiresSignIn);
+            Assert.AreEqual(SubmissionMode.Automatic, link.Submissions);
+            store.OnWrite = () => link.Submissions = SubmissionMode.Ask;
+            var renewed = await settings.LinkAsync(id, Session(First, "a"));
+            store.OnWrite = null;
+            Assert.AreEqual(SubmissionMode.Ask, renewed.Submissions);
+            settings.Unlink(renewed);
+            Assert.AreEqual(SubmissionMode.Off, renewed.Submissions);
+            var replacement = await settings.LinkAsync(id, Session(First, "b"));
+            Assert.AreEqual(SubmissionMode.Off, replacement.Submissions);
+            replacement.Submissions = SubmissionMode.Automatic;
+            settings.Edit(First, Second, "Moved");
+            var moved = await settings.LinkAsync(id, Session(Second, "b"));
+            Assert.AreEqual(SubmissionMode.Off, moved.Submissions);
+        }
+
+        [Test]
+        public async Task BandsRequireEveryoneToOptInAndGuestsAlwaysNeedConfirmation()
+        {
+            var settings = new LeaderboardSettings(Official) { Tokens = new Tokens() };
+            var alice = Guid.NewGuid();
+            var bob = Guid.NewGuid();
+            var guest = Guid.NewGuid();
+            var first = await settings.LinkAsync(alice, Session(Official, "a"));
+            var second = await settings.LinkAsync(bob, Session(Official, "b"));
+            SubmissionMode Mode(params Guid[] profiles) => settings.GetSubmissionMode(Official, profiles);
+
+            first.Submissions = SubmissionMode.Automatic;
+            Assert.AreEqual(SubmissionMode.Off, Mode(alice, bob));
+            Assert.AreEqual(SubmissionMode.Off, Mode(guest));
+            Assert.AreEqual(SubmissionMode.Off, Mode());
+            second.Submissions = SubmissionMode.Ask;
+            Assert.AreEqual(SubmissionMode.Ask, Mode(alice, bob));
+            Assert.AreEqual(SubmissionMode.Ask, Mode(bob, alice));
+            second.Submissions = SubmissionMode.Automatic;
+            Assert.AreEqual(SubmissionMode.Automatic, Mode(bob, alice));
+            Assert.AreEqual(SubmissionMode.Ask, Mode(alice, guest, bob));
+            Assert.AreEqual(SubmissionMode.Ask, Mode(Guid.Empty, alice));
+            var duplicate = await settings.LinkAsync(guest, Session(Official, "a"));
+            duplicate.Submissions = SubmissionMode.Automatic;
+            Assert.AreEqual(SubmissionMode.Off, Mode(alice, guest));
+            first.Submissions = SubmissionMode.Off;
+            Assert.AreEqual(SubmissionMode.Off, Mode(bob, alice, Guid.Empty));
+        }
+
+        [Test]
         public async Task MyRanksOnlyOffersConnectedHumanPlayersOnTheSelectedProvider()
         {
             using var temporary = new TemporarySettings();

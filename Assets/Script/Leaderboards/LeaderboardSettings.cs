@@ -9,7 +9,7 @@ using Newtonsoft.Json.Linq;
 
 namespace YARG.Leaderboards
 {
-    /// <summary>The configured URL, including its path prefix, identifies a provider. Each destination is enabled independently.</summary>
+    /// <summary>The configured URL, including its path prefix, identifies a provider.</summary>
     [JsonConverter(typeof(SettingsConverter))]
     public sealed class LeaderboardSettings
     {
@@ -20,6 +20,7 @@ namespace YARG.Leaderboards
 
         public IReadOnlyDictionary<Uri, string> CustomProviders { get; }
         public Uri OfficialProvider { get; }
+        // This list controls browsing only. Each profile controls its own submissions.
         public ReadOnlyCollection<Uri> EnabledProviders { get; }
 
         // Only the game can designate the official destination.
@@ -108,6 +109,37 @@ namespace YARG.Leaderboards
             return _links.Find(l => l.Provider == provider && l.ProfileId == profileId);
         }
 
+        // A guest has no saved consent. Ask before sharing a band replay with any guests.
+        public SubmissionMode GetSubmissionMode(Uri address, IReadOnlyList<Guid> profiles)
+        {
+            if (profiles == null || profiles.Count is < 1 or > 32)
+            {
+                return SubmissionMode.Off;
+            }
+
+            var mode = SubmissionMode.Automatic;
+            var accounts = new HashSet<string>();
+            foreach (var profile in profiles)
+            {
+                var link = FindLink(address, profile);
+                if (link == null)
+                {
+                    mode = SubmissionMode.Ask;
+                    continue;
+                }
+                if (link.Submissions is not (SubmissionMode.Ask or SubmissionMode.Automatic) ||
+                    !accounts.Add(link.Account.AccountId))
+                {
+                    return SubmissionMode.Off;
+                }
+                if (link.Submissions == SubmissionMode.Ask)
+                {
+                    mode = SubmissionMode.Ask;
+                }
+            }
+            return accounts.Count == 0 ? SubmissionMode.Off : mode;
+        }
+
         public async Task<LeaderboardLink> LinkAsync(Guid profileId, LeaderboardSession session,
             CancellationToken cancellationToken = default)
         {
@@ -130,6 +162,8 @@ namespace YARG.Leaderboards
             }
             if (previous != null)
             {
+                // Renewing the same account preserves the latest choice, even if it changed during sign-in.
+                link.Submissions = previous.Submissions;
                 Unlink(previous);
             }
             _links.Add(link);
@@ -145,6 +179,7 @@ namespace YARG.Leaderboards
         {
             if (_links.Remove(link))
             {
+                link.Submissions = SubmissionMode.Off;
                 link.ForgetSession(Tokens);
             }
         }

@@ -568,6 +568,10 @@ namespace YARG.Tests.EditMode
             Assert.ThrowsAsync<InvalidDataException>(() => client.GetSoloAsync(Song, Guitar));
         }
 
+        [TestCase("{'songEligible':true,'submissionAllowed':null,'sourceFamily':null,'reasonCode':'paused'}")]
+        [TestCase("{'songEligible':null,'submissionAllowed':false,'sourceFamily':null,'reasonCode':'paused'}")]
+        [TestCase("{'songEligible':true,'submissionAllowed':true,'sourceFamily':null}")]
+        [TestCase("{'songEligible':true,'sourceFamily':null,'reasonCode':'paused'}")]
         [TestCase("{'songEligible':true,'submissionAllowed':true,'reasonCode':null}")]
         [TestCase("{'songEligible':true,'submissionAllowed':false,'sourceFamily':null,'reasonCode':null}")]
         [TestCase("{'songEligible':false,'submissionAllowed':true,'sourceFamily':null,'reasonCode':null}")]

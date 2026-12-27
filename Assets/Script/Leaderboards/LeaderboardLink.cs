@@ -7,6 +7,13 @@ using Newtonsoft.Json;
 
 namespace YARG.Leaderboards
 {
+    public enum SubmissionMode
+    {
+        Off,
+        Ask,
+        Automatic
+    }
+
     // The account remains linked when the session expires, including during offline play.
     [JsonObject(MemberSerialization.OptIn)]
     public sealed class LeaderboardLink
@@ -16,6 +23,21 @@ namespace YARG.Leaderboards
         [JsonRequired] public PlayerAccount Account { get; private set; }
         [JsonRequired] public DateTimeOffset ExpiresAt { get; private set; }
         [JsonRequired] private Guid SessionId { get; set; }
+
+        public SubmissionMode Submissions { get; set; }
+
+        // Only an explicit named choice grants permission. Never coerce a number into consent.
+        [JsonProperty("Submissions")]
+        private string SavedSubmissions
+        {
+            get => Submissions.ToString();
+            set => Submissions = value switch
+            {
+                nameof(SubmissionMode.Ask) => SubmissionMode.Ask,
+                nameof(SubmissionMode.Automatic) => SubmissionMode.Automatic,
+                _ => SubmissionMode.Off
+            };
+        }
 
         private LeaderboardSession _session;
         private bool _credentialUnavailable;
