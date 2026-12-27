@@ -762,7 +762,7 @@ namespace YARG.Gameplay
 
                 ReplayInfo = replayInfo,
                 LeaderboardPerformance = CompleteSubmissions(replayInfo, GlobalVariables.Instance.CurrentVersion,
-                    GlobalVariables.Instance.Submissions.EnqueueAsync),
+                    GlobalVariables.Instance.Submissions),
             };
 
             RecordScores(replayInfo);

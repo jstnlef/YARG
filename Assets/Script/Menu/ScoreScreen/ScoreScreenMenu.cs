@@ -22,6 +22,7 @@ using YARG.Core.Logging;
 using YARG.Core.Replays;
 using YARG.Core.Replays.Analyzer;
 using YARG.Core.Song;
+using YARG.Leaderboards;
 using YARG.Localization;
 using YARG.Menu.Data;
 using YARG.Menu.Dialogs;
@@ -105,6 +106,9 @@ namespace YARG.Menu.ScoreScreen
         private Tween                   _horizontalScrollTween;
         private CancellationTokenSource _cancellationToken;
 
+        private LeaderboardPerformance _performance;
+        private ColoredPillElement _leaderboardPill;
+
         private readonly List<IScoreCard<BaseStats>> _scoreCards = new();
 
 
@@ -172,6 +176,13 @@ namespace YARG.Menu.ScoreScreen
             // Put the scores in!
             CreateScoreCards(scoreScreenStats);
 
+            if (!isReplay && scoreScreenStats.LeaderboardPerformance is { } performance)
+            {
+                _performance = performance;
+                _performance.Changed += ShowLeaderboardStatus;
+                ShowLeaderboardStatus();
+            }
+
             SetNavigationScheme();
 
             ShowNextSong();
@@ -184,10 +195,69 @@ namespace YARG.Menu.ScoreScreen
             //set restarting state
             _restartingSong = false;
 
-            if (!isReplay && scoreScreenStats.LeaderboardPerformance is { NextProvider: not null } performance)
+            if (_performance?.NextProvider != null)
             {
-                ConfirmSubmissions(performance, song.Name.Original, _cancellationToken.Token).Forget();
+                ConfirmSubmissions(_performance, song.Name.Original, _cancellationToken.Token).Forget();
             }
+        }
+
+        private void ShowLeaderboardStatus()
+        {
+            if (_leaderboardPill == null)
+            {
+                _leaderboardPill = Instantiate(_scoreStatusPill, _scoreStatusPill.transform.parent);
+                var text = _leaderboardPill.GetComponentInChildren<TextMeshProUGUI>(true);
+                text.richText = false;
+                text.parseCtrlCharacters = false;
+            }
+            var (label, color) = LeaderboardSummary(_performance);
+            _leaderboardPill.SetValues(label, color);
+            _leaderboardPill.gameObject.SetActive(true);
+        }
+
+        private static (string, ColoredPillElement.ColoredPillPreset) LeaderboardSummary(LeaderboardPerformance performance)
+        {
+            const string keys = "Menu.ScoreScreen.Leaderboards.";
+            var results = performance.Results;
+            var first = results.First();
+            string prefix = "";
+            if (results.Count == 1)
+            {
+                string name = Localize.ProviderName(SettingsManager.Settings.Leaderboards, first.Provider);
+                if (name.Length <= 16 && !name.Any(char.IsControl))
+                {
+                    prefix = name + " • ";
+                }
+            }
+
+            if (results.Any(r => r.Status.State != first.Status.State || r.Status.Reason != first.Status.Reason))
+            {
+                return (Localize.Key(keys + "Mixed"), ColoredPillElement.ColoredPillPreset.Yellow);
+            }
+            var status = first.Status;
+            if (status.State != SubmissionState.Completed)
+            {
+                var color = status.State switch
+                {
+                    SubmissionState.Failed or SubmissionState.Declined => ColoredPillElement.ColoredPillPreset.SoftRed,
+                    SubmissionState.SignInRequired or SubmissionState.Retrying => ColoredPillElement.ColoredPillPreset.Yellow,
+                    _ => ColoredPillElement.ColoredPillPreset.Gray
+                };
+                return (prefix + Localize.SubmissionLabel(status), color);
+            }
+
+            var outcomes = results.SelectMany(r => r.Status.Receipt.Results).ToArray();
+            int ranked = outcomes.Count(r => r.Standing != null);
+            if (ranked == 0)
+            {
+                return (prefix + Localize.Key(keys + "Declined"), ColoredPillElement.ColoredPillPreset.SoftRed);
+            }
+            if (ranked < outcomes.Length)
+            {
+                return (prefix + Localize.Key(keys + "Mixed"), ColoredPillElement.ColoredPillPreset.Yellow);
+            }
+            string rank = ranked == 1 ? Localize.LeaderboardRank(outcomes[0]) : Localize.KeyFormat(keys + "RankedCount", ranked);
+            return (prefix + rank, ColoredPillElement.ColoredPillPreset.Green);
         }
 
         private async UniTask ConfirmSubmissions(LeaderboardPerformance performance, string songName, CancellationToken token)
@@ -197,7 +267,6 @@ namespace YARG.Menu.ScoreScreen
             MessageDialog dialog = null;
             using var registration = token.Register(() =>
             {
-                performance.DiscardPending();
                 if (dialog != null && dialog.IsOpen)
                 {
                     dialogs.ClearDialog();
@@ -224,7 +293,7 @@ namespace YARG.Menu.ScoreScreen
                 {
                     return;
                 }
-                performance.Resolve(provider, accepted, SettingsManager.Settings.Leaderboards);
+                performance.Resolve(provider, accepted);
             }
         }
 
@@ -249,6 +318,13 @@ namespace YARG.Menu.ScoreScreen
 
             _cancellationToken?.Cancel();
             _cancellationToken?.Dispose();
+            if (_performance != null)
+            {
+                _performance.Changed -= ShowLeaderboardStatus;
+                _performance.Dispose();
+                _performance = null;
+                _leaderboardPill.gameObject.SetActive(false);
+            }
             Navigator.Instance.PopScheme();
         }
 
@@ -784,6 +860,12 @@ namespace YARG.Menu.ScoreScreen
             if (_scoreCards.Any(card => card is not ScoreCard<VocalsStats>))
             {
                 buttons.Add(_showAdvancedButtonEntry);
+            }
+
+            if (_performance != null)
+            {
+                buttons.Add(new NavigationScheme.Entry(MenuAction.Start, "Menu.ScoreScreen.Leaderboards.Title",
+                    () => LeaderboardBrowser.OpenResults(song, _performance).Forget(), allowsRestrictedPlayers: true));
             }
 
             if (Setlist.HasNext)

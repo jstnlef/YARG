@@ -18,6 +18,21 @@ namespace YARG.Leaderboards
         private readonly SemaphoreSlim _wake = new(0, 1);
         internal Func<Uri, CancellationToken, Task<LeaderboardClient>> Connect = LeaderboardClient.ConnectAsync;
 
+        public event Action<Guid, SubmissionStatus> Updated;
+
+        private void Report(Guid key, SubmissionState state, SubmissionReceipt receipt = null, string reason = null)
+        {
+            try
+            {
+                Updated?.Invoke(key, new SubmissionStatus(state, receipt, reason));
+            }
+            catch (Exception)
+            {
+                // A display failure must never cause another upload or discard a queued attempt.
+                YargLogger.LogWarning("Could not display the leaderboard submission status.");
+            }
+        }
+
         public SubmissionQueue(string root, LeaderboardSettings settings)
         {
             _root = root;
@@ -29,12 +44,15 @@ namespace YARG.Leaderboards
             if (!target.IsCurrent(_settings, profiles) || submission.Provider != target.Provider ||
                 !submission.AccountIds.SequenceEqual(target.AccountIds))
             {
+                Report(submission.Key, SubmissionState.Skipped);
                 return;
             }
 
             try
             {
+                Report(submission.Key, SubmissionState.Saving);
                 await Task.Run(() => PendingSubmission.Save(_root, profiles, target, submission));
+                Report(submission.Key, SubmissionState.Queued);
                 if (_wake.CurrentCount == 0)
                 {
                     _wake.Release();
@@ -42,6 +60,7 @@ namespace YARG.Leaderboards
             }
             catch (Exception)
             {
+                Report(submission.Key, SubmissionState.Failed);
                 YargLogger.LogError("Could not queue the leaderboard submission. The score remains local.");
             }
         }
@@ -89,6 +108,7 @@ namespace YARG.Leaderboards
                 {
                     if (!item.Target.IsCurrent(_settings, item.Profiles))
                     {
+                        Report(item.Key, SubmissionState.Skipped);
                         await Task.Run(item.Delete);
                     }
                     else if (!waiting)
@@ -103,6 +123,7 @@ namespace YARG.Leaderboards
                 }
                 catch (Exception)
                 {
+                    Report(item.Key, SubmissionState.Failed);
                     // A damaged or inaccessible file must not block unrelated attempts.
                     YargLogger.LogWarning("Could not process a queued leaderboard submission.");
                 }
@@ -133,26 +154,32 @@ namespace YARG.Leaderboards
                         sessions[i] = await _settings.GetSessionAsync(links[i]);
                         if (sessions[i] == null)
                         {
+                            Report(item.Key, SubmissionState.SignInRequired);
                             return;
                         }
                     }
                 }
 
                 var submission = await Task.Run(item.Read, attempt.Token);
+                Report(item.Key, SubmissionState.Uploading);
                 contactingProvider = true;
                 using var client = await Connect(target.Provider, attempt.Token);
                 if (!target.IsCurrent(_settings, item.Profiles))
                 {
+                    Report(item.Key, SubmissionState.Skipped);
                     return;
                 }
-                await client.SubmitAsync(submission, sessions, attempt.Token);
+                var receipt = await client.SubmitAsync(submission, sessions, attempt.Token);
+                Report(item.Key, SubmissionState.Completed, receipt);
             }
             catch (OperationCanceledException) when (attempt.IsCancellationRequested)
             {
+                Report(item.Key, target.IsCurrent(_settings, item.Profiles) ? SubmissionState.Queued : SubmissionState.Skipped);
                 return;
             }
             catch (ProviderException e) when (e.Status == HttpStatusCode.Unauthorized)
             {
+                Report(item.Key, SubmissionState.SignInRequired);
                 // A provider may identify just the expired slots. Preserve everyone else's session.
                 bool Identified(int i) => e.Errors.ContainsKey($"participants[{i}].token");
                 bool any = Enumerable.Range(0, links.Length).Any(Identified);
@@ -169,10 +196,18 @@ namespace YARG.Leaderboards
                 e is HttpRequestException or IOException or TimeoutException or InvalidDataException or ProviderException { Retryable: true })
             {
                 await Task.Run(() => item.Retry((e as ProviderException)?.RetryAfter));
+                Report(item.Key, SubmissionState.Retrying);
                 return;
             }
             catch (Exception e) when (e is ProviderException or SubmissionUnavailableException or NotSupportedException)
             {
+                string reason = e switch
+                {
+                    ProviderException error => error.Code,
+                    SubmissionUnavailableException error => error.Status.ReasonCode,
+                    _ => "submission_unsupported"
+                };
+                Report(item.Key, SubmissionState.Declined, reason: reason);
                 YargLogger.LogInfo("The provider declined the leaderboard submission. The score remains local.");
             }
             finally

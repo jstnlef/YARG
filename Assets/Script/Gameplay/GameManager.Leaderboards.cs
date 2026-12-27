@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
 using YARG.Core.Logging;
 using YARG.Core.Replays;
 using YARG.Leaderboards;
@@ -71,8 +70,7 @@ namespace YARG.Gameplay
         }
 
         // Only EndSong calls this. A manual pause-menu save must never consume the attempt.
-        private LeaderboardPerformance CompleteSubmissions(ReplayInfo replay, string gameVersion,
-            Func<IReadOnlyList<Guid>, SubmissionTarget, ReplaySubmission, Task> enqueue)
+        private LeaderboardPerformance CompleteSubmissions(ReplayInfo replay, string gameVersion, SubmissionQueue queue)
         {
             var chart = _scoringChart;
             _scoringChart = null;
@@ -82,6 +80,7 @@ namespace YARG.Gameplay
                 return null;
             }
 
+            LeaderboardPerformance performance = null;
             try
             {
                 // Use the actual replay writer's player order. Replay profiles do not serialize local IDs.
@@ -104,7 +103,7 @@ namespace YARG.Gameplay
                 }
                 var bytes = File.ReadAllBytes(replay.FilePath);
                 var metadata = SongDisplayMetadata.FromSong(Song);
-                var performance = new LeaderboardPerformance(_submissionProfiles, enqueue);
+                performance = new LeaderboardPerformance(_submissionProfiles, queue);
                 foreach (var target in _submissionTargets)
                 {
                     performance.Add(target, new ReplaySubmission(target.Provider, Guid.NewGuid(), replay.SongChecksum,
@@ -114,6 +113,7 @@ namespace YARG.Gameplay
             }
             catch (Exception ex)
             {
+                performance?.Dispose();
                 YargLogger.LogException(ex, "Could not prepare the saved performance for leaderboards.");
                 return null;
             }

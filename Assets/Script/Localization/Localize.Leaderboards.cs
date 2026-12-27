@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using YARG.Leaderboards;
 
@@ -7,6 +8,38 @@ namespace YARG.Localization
 {
     public static partial class Localize
     {
+        private const string RESULTS = "Menu.ScoreScreen.Leaderboards.";
+
+        public static string ProviderName(LeaderboardSettings settings, Uri address) =>
+            address == settings.OfficialProvider ? Key("Settings.Leaderboards.Official") :
+            settings.CustomProviders.TryGetValue(address, out var name) ? name : address.Host;
+
+        public static string SubmissionLabel(SubmissionStatus status)
+        {
+            if (status.State == SubmissionState.Queued && GlobalVariables.OfflineMode)
+            {
+                return Key(RESULTS + "Offline");
+            }
+            if (status.State == SubmissionState.Declined && status.Reason != null)
+            {
+                return SubmissionReason(status.Reason);
+            }
+            return Key(RESULTS + status.State);
+        }
+
+        public static string SubmissionReason(string code)
+        {
+            if (code.Length > 64 || code.Any(char.IsControl))
+            {
+                return Key(RESULTS + "Declined");
+            }
+            return LocalizationManager.TryGetLocalizedKey(RESULTS + "Reasons." + code, out var label)
+                ? label : code.Replace('_', ' ');
+        }
+
+        public static string LeaderboardRank(SubmissionResult result) =>
+            KeyFormat(RESULTS + (result.PersonalBest == true ? "NewBest" : "PreviousBest"), result.Standing.Rank);
+
         public static string LeaderboardError(Exception error) => error switch
         {
             ProviderException { Code: "board_not_found" } => Key("Menu.MusicLibrary.Leaderboards.NoSong"),

@@ -17,6 +17,7 @@ using YARG.Localization;
 using YARG.Menu.Dialogs;
 using YARG.Menu.History;
 using YARG.Menu.Persistent;
+using YARG.Menu.ScoreScreen;
 using YARG.Player;
 using YARG.Replays;
 using YARG.Settings;
@@ -42,6 +43,7 @@ namespace YARG.Menu.MusicLibrary
         private SoloBoard? _solo;
         private string _preset;
         private StandingPage _page;
+        private LeaderboardPerformance _performance;
 
         private LeaderboardBrowser(SongEntry song)
         {
@@ -61,12 +63,18 @@ namespace YARG.Menu.MusicLibrary
             _dialog.Title.overflowMode = TextOverflowModes.Ellipsis;
         }
 
-        public static async UniTask Open(SongEntry song)
+        public static UniTask Open(SongEntry song) => OpenResults(song, null);
+
+        public static async UniTask OpenResults(SongEntry song, LeaderboardPerformance performance)
         {
-            var browser = new LeaderboardBrowser(song);
+            var browser = new LeaderboardBrowser(song) { _performance = performance };
             try
             {
-                if (browser._providers.EnabledProviders.Count == 1)
+                if (performance != null)
+                {
+                    browser.ShowResults();
+                }
+                else if (browser._providers.EnabledProviders.Count == 1)
                 {
                     browser.Connect(browser._providers.EnabledProviders[0]);
                 }
@@ -78,15 +86,65 @@ namespace YARG.Menu.MusicLibrary
             }
             finally
             {
+                if (performance != null)
+                {
+                    performance.Changed -= browser.ShowResults;
+                }
                 browser._lifetime.Cancel();
                 browser._lifetime.Dispose();
                 browser._client?.Dispose();
             }
         }
 
-        private string ProviderName(Uri address) => address == _providers.OfficialProvider
-            ? Localize.Key("Settings.Leaderboards.Official")
-            : _providers.CustomProviders[address];
+        private string ProviderName(Uri address) => Localize.ProviderName(_providers, address);
+
+        private void ShowResults()
+        {
+            if (!_dialog.IsOpen)
+            {
+                return;
+            }
+            const string keys = "Menu.ScoreScreen.Leaderboards.";
+            _performance.Changed -= ShowResults;
+            _performance.Changed += ShowResults;
+            Reset($"{Localize.Key(keys + "Title")}   ·   {_song.Name.Original}");
+            foreach (var (provider, status) in _performance.Results)
+            {
+                Label(ProviderName(provider));
+                if (status.Receipt == null)
+                {
+                    Label(Localize.SubmissionLabel(status));
+                    continue;
+                }
+
+                foreach (var result in status.Receipt.Results)
+                {
+                    string target = result.Slot is int slot
+                        ? Localize.KeyFormat(keys + "Player", slot + 1)
+                        : Instrument.Band.ToLocalizedName();
+                    if (result.Standing is not { } standing)
+                    {
+                        string reasons = Localize.List(result.Reasons.Select(Localize.SubmissionReason));
+                        Label($"{target}   ·   {Localize.Key(keys + "Declined")}   ·   {reasons}");
+                        continue;
+                    }
+
+                    // A slot identifies the performance. Credit and the ranked score come from the returned standing.
+                    string owner = standing.IsBand ? target : $"{target}   ·   {PlayerName(standing.Slots[0])}";
+                    Label($"{owner}   ·   {Localize.LeaderboardRank(result)}   ·   {Score(standing)}");
+                    if (!GlobalVariables.OfflineMode && _providers.EnabledProviders.Contains(provider))
+                    {
+                        string board = standing.IsBand ? target : LeaderboardBoards.PartName(standing.Slots[0].Part);
+                        Choice($"{Localize.Key(keys + "View")}   ·   {board}", () =>
+                        {
+                            _performance.Changed -= ShowResults;
+                            _solo = standing.IsBand ? null : standing.Slots[0].Part;
+                            Connect(provider, standing.EnginePreset);
+                        });
+                    }
+                }
+            }
+        }
 
         private void ChooseProvider()
         {
@@ -145,13 +203,13 @@ namespace YARG.Menu.MusicLibrary
             ReturnToBoard();
         }
 
-        private void Connect(Uri address)
+        private void Connect(Uri address, string preset = null)
         {
             _client?.Dispose();
             _client = null;
             _address = address;
             _title = $"{_song.Name.Original}   ·   {ProviderName(address)}";
-            _preset = null;
+            _preset = preset;
             Reload();
         }
 
@@ -191,6 +249,15 @@ namespace YARG.Menu.MusicLibrary
                 {
                     await LoadSummary(token);
                     return;
+                }
+                if (_preset != null && !info.EnginePresets.Contains(_preset))
+                {
+                    if (info.EnginePresets.Count > 0)
+                    {
+                        Unavailable(Localize.Key(KEYS, "NoBoard"), showFilters: true);
+                        return;
+                    }
+                    _preset = null;
                 }
                 if (!_solo.HasValue && !info.SupportsBand)
                 {
@@ -272,7 +339,7 @@ namespace YARG.Menu.MusicLibrary
 
         private void Unavailable(string message, bool showFilters = false)
         {
-            Reset(_title, _link == null ? null : BackToStandings);
+            Reset(_title, _link != null ? BackToStandings : _performance != null ? ShowResults : null);
             Label(message);
             Controls(showFilters);
         }
@@ -283,7 +350,7 @@ namespace YARG.Menu.MusicLibrary
             {
                 return;
             }
-            if (_providers.EnabledProviders.Count > 1)
+            if (_performance == null && _providers.EnabledProviders.Count > 1)
             {
                 Footer(KEYS + ".Provider", ChooseProvider);
             }
@@ -365,7 +432,7 @@ namespace YARG.Menu.MusicLibrary
 
         private void ShowPage()
         {
-            Reset(_title, _link == null ? null : BackToStandings);
+            Reset(_title, _link != null ? BackToStandings : _performance != null ? ShowResults : null);
             Label(_link == null ? BoardLabel(_solo, _preset) :
                 Localize.KeyFormat((KEYS, "RanksFor"), _link.Account.DisplayName));
             Controls(showFilters: true);
@@ -444,7 +511,7 @@ namespace YARG.Menu.MusicLibrary
                     ReplayViewType.ViewReplay(replay, _song).Forget();
                 });
             }
-            else if (entry.ReplayUrl != null)
+            else if (_performance == null && entry.ReplayUrl != null)
             {
                 if (error != null)
                 {

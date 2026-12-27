@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Threading.Tasks;
 using YARG.Core.Engine;
 using YARG.Core.Replays;
 using YARG.Leaderboards;
@@ -19,34 +18,56 @@ namespace YARG.Menu.ScoreScreen
     }
 
     // Profile IDs are local-only and follow replay slot order, including guests.
-    public sealed class LeaderboardPerformance
+    public sealed class LeaderboardPerformance : IDisposable
     {
-        public IReadOnlyList<Guid> ProfileIds { get; }
-        private readonly Func<IReadOnlyList<Guid>, SubmissionTarget, ReplaySubmission, Task> _enqueue;
+        private readonly SubmissionQueue _queue;
         private readonly Queue<(SubmissionTarget Target, ReplaySubmission Submission)> _pending = new();
+        private readonly Dictionary<Guid, (Uri Provider, SubmissionStatus Status)> _results = new();
 
+        public IReadOnlyList<Guid> ProfileIds { get; }
+        internal IReadOnlyCollection<(Uri Provider, SubmissionStatus Status)> Results => _results.Values;
         internal Uri NextProvider => _pending.Count > 0 ? _pending.Peek().Target.Provider : null;
+        internal event Action Changed;
 
-        internal LeaderboardPerformance(Guid[] profiles,
-            Func<IReadOnlyList<Guid>, SubmissionTarget, ReplaySubmission, Task> enqueue)
+        internal LeaderboardPerformance(Guid[] profiles, SubmissionQueue queue)
         {
             ProfileIds = Array.AsReadOnly(profiles);
-            _enqueue = enqueue;
+            _queue = queue;
+            _queue.Updated += Update;
+        }
+
+        public void Dispose()
+        {
+            _queue.Updated -= Update;
+            _pending.Clear();
+        }
+
+        private void Update(Guid key, SubmissionStatus status)
+        {
+            // Older attempts for this same song and provider can finish during the score screen.
+            if (!_results.TryGetValue(key, out var previous) || previous.Status.State == status.State ||
+                previous.Status.State is SubmissionState.Completed or SubmissionState.Declined)
+            {
+                return;
+            }
+            _results[key] = (previous.Provider, status);
+            Changed?.Invoke();
         }
 
         internal void Add(SubmissionTarget target, ReplaySubmission submission)
         {
+            _results.Add(submission.Key, (target.Provider, new SubmissionStatus(SubmissionState.AwaitingConsent)));
             if (target.Mode == SubmissionMode.Automatic)
             {
-                _ = _enqueue(ProfileIds, target, submission);
+                _ = _queue.EnqueueAsync(ProfileIds, target, submission);
             }
-            else if (target.Mode == SubmissionMode.Ask)
+            else
             {
                 _pending.Enqueue((target, submission));
             }
         }
 
-        internal void Resolve(Uri provider, bool accepted, LeaderboardSettings settings)
+        internal void Resolve(Uri provider, bool accepted)
         {
             if (provider == null || provider != NextProvider)
             {
@@ -54,13 +75,15 @@ namespace YARG.Menu.ScoreScreen
             }
 
             var (target, submission) = _pending.Dequeue();
-            if (accepted && target.IsCurrent(settings, ProfileIds))
+            if (accepted)
             {
-                _ = _enqueue(ProfileIds, target, submission);
+                _ = _queue.EnqueueAsync(ProfileIds, target, submission);
+            }
+            else
+            {
+                Update(submission.Key, new SubmissionStatus(SubmissionState.Skipped));
             }
         }
-
-        internal void DiscardPending() => _pending.Clear();
     }
 
     public struct ScoreScreenStats

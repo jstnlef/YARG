@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -24,6 +25,7 @@ namespace YARG.Tests.EditMode
         private LeaderboardLink _bob;
         private int _connections;
         private Handler _handler;
+        private readonly List<SubmissionStatus> _updates = new();
 
         [SetUp]
         public async Task SetUp()
@@ -36,6 +38,7 @@ namespace YARG.Tests.EditMode
             _alice.Submissions = SubmissionMode.Automatic;
             _bob.Submissions = SubmissionMode.Ask;
             _connections = 0;
+            _updates.Clear();
             _queue = NewQueue();
             var target = _settings.CaptureTargets(_profiles).Single();
             _submission = new ReplaySubmission(Provider, Guid.NewGuid(), Song, target.AccountIds,
@@ -49,7 +52,7 @@ namespace YARG.Tests.EditMode
             _handler = new Handler();
             _handler.Success(Uploads);
             _handler.Success(ALLOWED);
-            return new SubmissionQueue(_root, _settings)
+            var queue = new SubmissionQueue(_root, _settings)
             {
                 Connect = (url, token) =>
                 {
@@ -57,6 +60,14 @@ namespace YARG.Tests.EditMode
                     return LeaderboardClient.ConnectAsync(url, _handler, TimeSpan.FromSeconds(1), token);
                 }
             };
+            queue.Updated += (key, status) =>
+            {
+                if (key == _submission.Key)
+                {
+                    _updates.Add(status);
+                }
+            };
+            return queue;
         }
 
         [TearDown]
@@ -82,6 +93,7 @@ namespace YARG.Tests.EditMode
             _queue = NewQueue();
             await Drain();
             Assert.AreEqual(0, _connections);
+            Assert.AreEqual(SubmissionState.SignInRequired, _updates.Last().State);
             var item = PendingSubmission.Load(_root).Single();
             CollectionAssert.AreEqual(_profiles, item.Profiles);
             var restored = item.Read();
@@ -134,6 +146,7 @@ namespace YARG.Tests.EditMode
             }
             await Drain();
             Assert.AreEqual(0, _connections);
+            Assert.AreEqual(SubmissionState.Skipped, _updates.Last().State);
             Assert.IsEmpty(Directory.GetDirectories(_root));
         }
 
@@ -146,6 +159,7 @@ namespace YARG.Tests.EditMode
                     'errors':{'participants[2].token':['session_expired']}}")
             });
             await Drain();
+            Assert.AreEqual(SubmissionState.SignInRequired, _updates.Last().State);
             Assert.IsTrue(_bob.RequiresSignIn);
             Assert.IsFalse(_alice.RequiresSignIn);
             await Drain();
@@ -175,6 +189,7 @@ namespace YARG.Tests.EditMode
             _handler.Responses.Enqueue(busy);
             var before = DateTimeOffset.UtcNow;
             await Drain();
+            Assert.AreEqual(SubmissionState.Retrying, _updates.Last().State);
             Assert.AreEqual(_submission.Key.ToString("D"), key);
             _queue = NewQueue();
             await Drain();
@@ -190,6 +205,8 @@ namespace YARG.Tests.EditMode
             _handler.Success(Receipt(REJECTED));
             await _queue.ProcessAsync(item.RetryAt, CancellationToken.None);
             Assert.AreEqual(key, retryKey);
+            Assert.AreEqual(SubmissionState.Completed, _updates.Last().State);
+            Assert.AreEqual("rejected", _updates.Last().Receipt.Results.Single().Outcome);
             Assert.IsEmpty(Directory.GetDirectories(_root));
         }
 
@@ -275,7 +292,33 @@ namespace YARG.Tests.EditMode
             });
             await Drain();
             Assert.AreEqual(1, _connections);
+            Assert.AreEqual(SubmissionState.Declined, _updates.Last().State);
+            Assert.AreEqual("replay_already_submitted", _updates.Last().Reason);
             Assert.IsEmpty(Directory.GetDirectories(_root));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task ReportsEveryResultAndTheProvidersBestAtDecisionTime(bool personalBest)
+        {
+            string credited = @"{'slot':1,'outcome':'credited','personalBest':" + (personalBest ? "true" : "false") +
+                @",'standing':{'entryId':'77','songHash':'" + Song + @"','rank':33,'score':450,'slots':[{
+                    'gameMode':'FiveFretGuitar','instrument':'FiveFretGuitar','difficulty':'Expert',
+                    'account':{'accountId':'b','displayName':'Bob'}}]}}";
+            _handler.Success(Receipt(credited + "," + REJECTED));
+            await Drain();
+
+            CollectionAssert.AreEqual(new[]
+            {
+                SubmissionState.Saving, SubmissionState.Queued, SubmissionState.Uploading, SubmissionState.Completed
+            }, _updates.Select(update => update.State));
+            var results = _updates.Last().Receipt.Results;
+            Assert.AreEqual(2, results.Count);
+            var individual = results.Single(result => result.Slot == 1);
+            Assert.AreEqual(personalBest, individual.PersonalBest);
+            Assert.AreEqual(33, individual.Standing.Rank);
+            Assert.AreEqual("b", individual.Standing.Slots.Single().AccountId);
+            Assert.AreEqual("provider_rule", results.Single(result => result.Slot == null).Reasons.Single());
         }
 
         [Test]
@@ -285,6 +328,7 @@ namespace YARG.Tests.EditMode
             File.WriteAllBytes(Path.Combine(_root, _submission.Key.ToString("N"), "chart"), new byte[] { 0 });
             await Drain();
             Assert.AreEqual(0, _connections);
+            Assert.AreEqual(SubmissionState.Failed, _updates.Last().State);
         }
     }
 }

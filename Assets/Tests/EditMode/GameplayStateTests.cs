@@ -213,23 +213,29 @@ namespace YARG.Tests.EditMode
                     settings.FindLink(address, profiles[1].Id).Submissions = SubmissionMode.Off;
                 }
 
-                var approved = new List<ReplaySubmission>();
-                Func<IReadOnlyList<Guid>, SubmissionTarget, ReplaySubmission, Task> enqueue = (ids, target, attempt) =>
+                var root = Path.Combine(directory.FullName, "queue");
+                var queue = new SubmissionQueue(root, settings);
+                var saved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                int expected = scenario == "allow" ? 2 : 1;
+                int queued = 0;
+                queue.Updated += (key, status) =>
                 {
-                    approved.Add(attempt);
-                    return Task.CompletedTask;
+                    if (status.State == SubmissionState.Queued && ++queued == expected)
+                    {
+                        saved.TrySetResult(true);
+                    }
                 };
-                var result = Call(manager, "CompleteSubmissions", scenario == "save failed" ? null : replay, "test", enqueue);
-                Assert.IsNull(Call(manager, "CompleteSubmissions", replay, "test", enqueue));
+                var result = Call(manager, "CompleteSubmissions", scenario == "save failed" ? null : replay, "test", queue);
+                Assert.IsNull(Call(manager, "CompleteSubmissions", replay, "test", queue));
                 if (scenario != "live" && !ask)
                 {
-                    Assert.IsEmpty(approved);
+                    Assert.IsFalse(Directory.Exists(root));
                     Assert.IsNull(result);
                     return;
                 }
+
+                using var performance = (IDisposable) result;
                 CollectionAssert.AreEqual(profiles.Take(2).Select(p => p.Id), (IEnumerable) GetMember(result, "ProfileIds"));
-                var submission = approved.Single();
-                Assert.AreEqual(address, submission.Provider);
                 if (ask)
                 {
                     Assert.AreEqual(second, GetMember(result, "NextProvider"));
@@ -239,21 +245,32 @@ namespace YARG.Tests.EditMode
                     }
                     if (scenario == "leave")
                     {
-                        Call(result, "DiscardPending");
+                        performance.Dispose();
                     }
-                    Call(result, "Resolve", second, scenario != "skip", settings);
+                    Call(result, "Resolve", second, scenario != "skip");
                     Assert.IsNull(GetMember(result, "NextProvider"));
-                    Call(result, "Resolve", second, true, settings);
-                    Assert.AreEqual(scenario == "allow" ? 2 : 1, approved.Count);
-                    if (scenario == "allow")
-                    {
-                        submission = approved[1];
-                        Assert.AreEqual(second, submission.Provider);
-                    }
+                    Call(result, "Resolve", second, true);
                 }
+                Assert.AreSame(saved.Task, await Task.WhenAny(saved.Task, Task.Delay(5000)));
+                var approved = PendingSubmission.Load(root);
+                Assert.AreEqual(expected, approved.Count);
+                Assert.IsTrue(approved.Any(item => item.Target.Provider == address));
+                var submission = approved.Single(item => item.Target.Provider == (scenario == "allow" ? second : address)).Read();
                 CollectionAssert.AreEqual(new[] { "p0", "p1" }, submission.AccountIds);
                 CollectionAssert.AreEqual(original, submission.ScoringChart);
                 CollectionAssert.AreEqual(bytes, submission.Replay);
+                if (scenario == "live")
+                {
+                    var results = (IReadOnlyCollection<(Uri Provider, SubmissionStatus Status)>) GetMember(result, "Results");
+                    var update = new SubmissionStatus(SubmissionState.Uploading);
+                    Call(result, "Update", Guid.NewGuid(), update);
+                    Assert.AreEqual(SubmissionState.Queued, results.Single().Status.State);
+                    Call(result, "Update", submission.Key, update);
+                    Assert.AreEqual(SubmissionState.Uploading, results.Single().Status.State);
+                    performance.Dispose();
+                    await queue.ProcessAsync(DateTimeOffset.UtcNow, default);
+                    Assert.AreEqual(SubmissionState.Uploading, results.Single().Status.State);
+                }
             }
             finally
             {
